@@ -3642,10 +3642,10 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
     specialists = _top_players(top_single_boss)
     end_dt = _parse_iso_utc(end_date)
     last_minute = _top_players({
-        p: sum(1 for t in times if end_dt and t >= end_dt - timedelta(hours=24))
+        p: sum(1 for t in times if end_dt and t >= end_dt - timedelta(days=30))
         for p, times in completion_times.items()
     })
-    speed_demons = _top_players({p: _max_in_window(times) for p, times in completion_times.items()})
+    speed_demons = _top_players({p: _max_in_window(times, hours=24 * 7) for p, times in completion_times.items()})
     lone_wolves = _top_players(lone_tiles)
     night_owls = _top_players({p: st['night'] for p, st in drop_stats.items()})
     dry_spellers = _top_players(dry_spell)

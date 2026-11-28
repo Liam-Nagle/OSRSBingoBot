@@ -6752,6 +6752,15 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.15.2",
+                date: "2026-11-28",
+                title: "Fairer Year in Review trophies",
+                changes: [
+                    { type: "improvement", text: "Last-Minute Hero now goes to whoever completes the most tiles in the final month of the bingo, instead of just the final 24 hours." },
+                    { type: "improvement", text: "Speed Demon now goes to whoever completes the most tiles in any single week, instead of a single day." }
+                ]
+            },
+            {
                 version: "v2.15.1",
                 date: "2026-10-09",
                 title: "Cleaner Year in Review view",
