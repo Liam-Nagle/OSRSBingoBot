@@ -3878,3 +3878,13 @@
 }
 .board-step-btn:disabled { opacity: 0.35; cursor: default; }
 .board-step-btn:not(:disabled):hover { filter: brightness(1.3); }
+
+/* Bonus multipliers */
+#modifierBanner { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 0 0 8px; }
+.mod-chip { background: rgba(255, 204, 51, 0.15); border: 1px solid #b8860b; color: #ffcc33; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+.mod-draft { border-color: #a8916b; color: #d9c9a8; }
+.tile-bonus-badge { background: #ffcc33; color: #2c1810; border-radius: 8px; padding: 0 5px; font-weight: bold; margin-left: 4px; }
+.board-pill-draft { color: #d9c9a8; }
+.ba-mod-list { list-style: none; padding: 0; margin: 6px 0; }
+.ba-mod-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid rgba(184, 134, 11, 0.3); }
+.ba-mod-form { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }

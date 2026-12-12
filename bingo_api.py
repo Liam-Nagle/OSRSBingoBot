@@ -1928,6 +1928,10 @@ def save_bingo_data(data, tenant_id=None, board_id=None):
             existing = bingo_coll.find_one(query, {k: 1 for k in multiboard.BOARD_META_KEYS})
             if existing:
                 for key in multiboard.BOARD_META_KEYS:
+                    if key in multiboard.ADMIN_ONLY_META_KEYS:
+                        # Modifiers, duplicate decay and draft are only ever changed through /admin/boards and
+                        # /admin/modifiers - a stale copy in the editor's payload must not overwrite them.
+                        data.pop(key, None)
                     if key not in data and key in existing:
                         data[key] = existing[key]
 
@@ -1960,7 +1964,23 @@ def _event_view(doc):
         'enabled': bool(doc.get('enabled', False)),
         'startDate': doc.get('startDate'),
         'endDate': doc.get('endDate'),
+        'draft': bool(doc.get('draft', False)),
     }
+
+
+def _can_see_drafts():
+    """Draft boards/events are hidden from everyone but the admin, who proves it with X-Admin-Password."""
+    try:
+        return verify_admin_password(get_tenant_from_request(), request.headers.get('X-Admin-Password'))
+    except Exception:
+        return False
+
+
+def draft_board_ids(collections):
+    """Ids of boards that are drafts themselves or sit inside a draft event."""
+    draft_events = {e['event_id'] for e in list_events(collections) if e['draft']}
+    return {b['meta']['board_id'] for b in list_boards(collections)
+            if b['meta']['draft'] or b['meta']['event_id'] in draft_events}
 
 
 def list_events(collections):
@@ -2029,7 +2049,7 @@ def active_boards_at(collections, when):
     active = []
     for board in list_boards(collections, include_tiles=True):
         meta = board['meta']
-        if not meta['enabled']:
+        if not meta['enabled'] or meta['draft']:
             continue
         event = events.get(meta['event_id'])
         if meta['board_id'] == MAIN_ID:
@@ -2051,6 +2071,8 @@ def get_bingo():
     tenant = get_tenant_from_request()
     tenant_id = tenant['tenant_id'] if tenant else DEFAULT_TENANT_ID
     board_id = request.args.get('board') or MAIN_ID
+    if board_id != MAIN_ID and not _can_see_drafts() and             board_id in draft_board_ids(get_tenant_collections(tenant_id)):
+        return jsonify({'error': 'Board not found'}), 404
     board = load_bingo_data(tenant_id, board_id)
     if board is None:
         return jsonify({'error': 'Board not found'}), 404
@@ -2070,13 +2092,28 @@ def admin_login():
         return jsonify({'success': False, 'message': 'Incorrect password'}), 401
 
 
-def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso):
+def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso, source=None):
     """
     Check one drop against one board's tiles, marking any tile it completes. Mutates bingo_data.
-    Returns (updated, completed_tiles).
+    Returns (updated, completed_tiles). The board's modifiers decide the multiplier stamped on each completion;
+    when the board has duplicate decay set, a repeat of an already-completed single-item tile scores a share of it
+    (recorded in tile['dupMults'], never in completed_tiles - it isn't a new completion).
     """
     updated = False
     completed_tiles = []
+    modifiers = bingo_data.get('modifiers') or []
+    decay = multiboard.clean_decay(bingo_data.get('duplicateDecay'))
+    drop_when = multiboard.parse_iso_utc(completed_at_iso) or datetime.utcnow()
+
+    def multiplier_for(index):
+        return multiboard.drop_multiplier(modifiers, drop_when, item=item_name, source=source,
+                                          tile_index=index, same_item=_same_item)
+
+    def stamp_completion(tile, index):
+        mult = multiplier_for(index)
+        if mult != 1:
+            tile.setdefault('completedMult', {})[player_name] = mult
+        return mult
 
     for index, tile in enumerate(bingo_data['tiles']):
         if not tile['items']:
@@ -2119,6 +2156,7 @@ def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso):
                     if has_all and player_name not in tile['completedBy']:
                         tile['completedBy'].append(player_name)
                         tile.setdefault('completedAt', {})[player_name] = completed_at_iso
+                        stamp_completion(tile, index)
                         completed_tiles.append({
                             'tile': index + 1,
                             'items': tile['items'],
@@ -2139,6 +2177,7 @@ def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso):
                     if player_name not in tile['completedBy']:
                         tile['completedBy'].append(player_name)
                         tile.setdefault('completedAt', {})[player_name] = completed_at_iso
+                        stamp_completion(tile, index)
                         completed_tiles.append({
                             'tile': index + 1,
                             'items': tile['items'],
@@ -2147,7 +2186,13 @@ def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso):
                         updated = True
                         print(f"      → Added {player_name} to completedBy list")
                     else:
-                        print(f"      → {player_name} already completed this tile")
+                        existing = tile.setdefault('dupMults', {}).setdefault(player_name, [])
+                        if len(existing) < len(decay):
+                            existing.append(multiplier_for(index))
+                            updated = True
+                            print(f"      → Duplicate #{len(existing)} of tile {index + 1} for {player_name}")
+                        else:
+                            print(f"      → {player_name} already completed this tile")
                     break
 
     return updated, completed_tiles
@@ -2248,7 +2293,8 @@ def record_drop():
         if not bingo_data:
             continue
         print(f"[*] Checking {len(bingo_data['tiles'])} tiles on board '{target['meta']['name']}'...")
-        board_updated, board_completed = _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso)
+        board_updated, board_completed = _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso,
+                                                                  source=source)
         if board_updated:
             save_bingo_data(bingo_data, tenant_id, board_id)
             updated = True
@@ -2263,7 +2309,8 @@ def record_drop():
         print(f"{'=' * 60}\n")
         return jsonify({
             'success': True,
-            'message': f'{player_name} completed {len(completed_tiles)} tile(s)!',
+            'message': (f'{player_name} completed {len(completed_tiles)} tile(s)!' if completed_tiles
+                        else f'{player_name} scored a duplicate drop'),
             'completedTiles': completed_tiles,
             'duplicate': False
         })
@@ -3200,6 +3247,82 @@ def _unique_id(existing_ids, base):
     return candidate
 
 
+def _normalized_modifiers(raw_list):
+    """Validate a modifier list and give each a stable id. Raises ValueError for the admin to read."""
+    out, seen = [], set()
+    for raw in raw_list or []:
+        mod = multiboard.normalize_modifier(raw)
+        mod_id = mod['id'] if mod['id'] and mod['id'] not in seen else secrets.token_hex(4)
+        mod['id'] = mod_id
+        seen.add(mod_id)
+        out.append(mod)
+    return out
+
+
+@app.route('/admin/modifiers', methods=['POST'])
+@limiter.limit("60 per minute")
+def admin_modifiers():
+    """
+    Add, change or remove one scoring modifier on a board (admin). Actions:
+      save        {boardId, modifier}  - create (no id) or replace (id) one modifier
+      delete      {boardId, id}
+      roll_tiles  {boardId, count, multiplier, startDate, endDate, label?}  - pick `count` random tiles that have
+                  an item and add a 'tile' modifier for them ("double-points tiles this month")
+    A modifier only affects drops that arrive afterwards; completions already stamped keep their multiplier.
+    """
+    if not USE_MONGODB:
+        return jsonify({'error': 'MongoDB not available'}), 503
+    data, tenant_id, collections, err = _admin_context()
+    if err:
+        return err
+    try:
+        board_id = data.get('boardId') or MAIN_ID
+        board = get_board(collections, board_id)
+        if not board:
+            return jsonify({'error': 'Board not found'}), 404
+        modifiers = list(board['meta']['modifiers'])
+        action = data.get('action', 'save')
+
+        if action == 'delete':
+            before = len(modifiers)
+            modifiers = [m for m in modifiers if m.get('id') != data.get('id')]
+            if len(modifiers) == before:
+                return jsonify({'error': 'Modifier not found'}), 404
+        elif action == 'roll_tiles':
+            try:
+                count = int(data.get('count'))
+            except (TypeError, ValueError):
+                return jsonify({'error': 'How many tiles to roll must be a number'}), 400
+            picked = multiboard.roll_tile_set(board.get('tiles', []), count, _modifier_rng)
+            raw = {'type': 'tile', 'targets': picked, 'multiplier': data.get('multiplier', 2),
+                   'startDate': data.get('startDate'), 'endDate': data.get('endDate'),
+                   'label': data.get('label') or 'Random tiles'}
+            modifiers = _normalized_modifiers(modifiers + [raw])
+        elif action == 'save':
+            raw = data.get('modifier') or {}
+            if raw.get('type') == 'tile':
+                size = len(board.get('tiles', []))
+                if any(int(t) >= size for t in raw.get('targets') or [] if str(t).lstrip('-').isdigit()):
+                    return jsonify({'error': 'A tile number is past the end of the board'}), 400
+            if raw.get('id') and not any(m.get('id') == raw['id'] for m in modifiers):
+                return jsonify({'error': 'Modifier not found'}), 404
+            modifiers = [m for m in modifiers if m.get('id') != raw.get('id')] if raw.get('id') else modifiers
+            modifiers = _normalized_modifiers(modifiers + [raw])
+        else:
+            return jsonify({'error': f'Unknown action "{action}"'}), 400
+
+        collections['bingo'].update_one(_board_query(board_id), {'$set': {'modifiers': modifiers}})
+        return jsonify({'success': True, 'modifiers': modifiers})
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        print(f"[X] Error saving modifier: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+_modifier_rng = random.SystemRandom()
+
+
 def _blank_board(size):
     return {
         'boardSize': size,
@@ -3236,6 +3359,10 @@ def get_events():
         _, collections = _read_collections()
         events = list_events(collections)
         boards = list_boards(collections)
+        if not _can_see_drafts():
+            hidden = draft_board_ids(collections)
+            boards = [b for b in boards if b['meta']['board_id'] not in hidden]
+            events = [e for e in events if not e['draft']]
         for event in events:
             event['boards'] = [b for b in boards if b['meta']['event_id'] == event['event_id']]
         orphans = [b for b in boards if b['meta']['event_id'] not in {e['event_id'] for e in events}]
@@ -3253,7 +3380,7 @@ def get_one_board(board_id):
     try:
         _, collections = _read_collections()
         board = get_board(collections, board_id)
-        if not board:
+        if not board or (board_id in draft_board_ids(collections) and not _can_see_drafts()):
             return jsonify({'error': 'Board not found'}), 404
         return jsonify(board)
     except Exception as e:
@@ -3306,7 +3433,8 @@ def admin_save_event():
             return jsonify({'error': 'Event not found'}), 404
 
         doc = {'type': 'event', 'event_id': event_id, 'eventName': name,
-               'enabled': bool(event.get('enabled', True)), 'startDate': start, 'endDate': end}
+               'enabled': bool(event.get('enabled', True)), 'startDate': start, 'endDate': end,
+               'draft': bool(event.get('draft', False))}
         collections['bingo'].replace_one({'type': 'event', 'event_id': event_id}, doc, upsert=True)
         doc.pop('type')
         return jsonify({'success': True, 'event': doc})
@@ -3373,6 +3501,16 @@ def admin_save_board():
             return jsonify({'error': 'Weight must be a number'}), 400
         if merged_meta['weight'] < 0:
             return jsonify({'error': 'Weight cannot be negative'}), 400
+        merged_meta['draft'] = bool(merged_meta.get('draft', False))
+        if merged_meta['draft'] and board_id == MAIN_ID:
+            return jsonify({'error': 'The main board cannot be a draft'}), 400
+        if 'modifiers' in incoming:
+            try:
+                merged_meta['modifiers'] = _normalized_modifiers(incoming.get('modifiers'))
+            except ValueError as e:
+                return jsonify({'error': str(e)}), 400
+        if 'duplicateDecay' in incoming:
+            merged_meta['duplicateDecay'] = multiboard.clean_decay(incoming.get('duplicateDecay'))
         teams = merged_meta.get('teams') or {}
         if not isinstance(teams, dict) or any(not isinstance(v, list) for v in teams.values()):
             return jsonify({'error': 'Teams must map a team name to a list of players'}), 400
@@ -3402,7 +3540,8 @@ def admin_save_board():
                 doc = {k: v for k, v in source.items() if k not in multiboard.BOARD_META_KEYS and k != 'itemProgress'}
                 doc['tiles'] = []
                 for tile in source.get('tiles', []):
-                    fresh = {k: v for k, v in tile.items() if k not in ('completedBy', 'completedAt', 'itemProgress')}
+                    fresh = {k: v for k, v in tile.items()
+                             if k not in ('completedBy', 'completedAt', 'itemProgress', 'completedMult', 'dupMults')}
                     fresh['completedBy'] = []
                     fresh['completedAt'] = {}
                     doc['tiles'].append(fresh)
@@ -3433,19 +3572,22 @@ def _leaderboard_scope_boards(collections, scope):
       boards:<id>,<id>...  an explicit set (ad-hoc combination)
     """
     kind, _, value = (scope or f'board:{MAIN_ID}').partition(':')
+    hidden = set() if _can_see_drafts() else draft_board_ids(collections)
     if kind == 'board':
         board = get_board(collections, value or MAIN_ID)
+        if board and board['meta']['board_id'] in hidden:
+            board = None
         return (board['meta']['name'], [(board, board['meta'])], False) if board else (None, [], False)
     if kind == 'event':
         event = get_event(collections, value or MAIN_ID)
         if not event:
             return None, [], True
         boards = [b for b in list_boards(collections, event_id=event['event_id'], include_tiles=True)
-                  if b['meta']['inCombined']]
+                  if b['meta']['inCombined'] and b['meta']['board_id'] not in hidden]
         return event['eventName'], [(b, b['meta']) for b in boards], True
     if kind == 'boards':
         boards = [get_board(collections, bid) for bid in value.split(',') if bid]
-        boards = [b for b in boards if b]
+        boards = [b for b in boards if b and b['meta']['board_id'] not in hidden]
         return 'Selected boards', [(b, b['meta']) for b in boards], True
     return None, [], False
 
@@ -4227,6 +4369,7 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
     tiles = board.get('tiles', [])
     board_size = board.get('boardSize', 5)
     line_bonuses = board.get('lineBonuses', {}) or {}
+    decay = multiboard.clean_decay(board.get('duplicateDecay'))
 
     def tile_at(row, col):
         idx = row * board_size + col
@@ -4238,7 +4381,7 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
         for player in tile.get('completedBy', []):
             entry = player_scores.setdefault(player, {'tiles': 0, 'points': 0})
             entry['tiles'] += 1
-            entry['points'] += tile.get('value', 0)
+            entry['points'] = round(entry['points'] + multiboard.tile_points(tile, player, decay), 2)
 
     # --- line completion bonuses (rows/cols/diagonals), mirrors checkLineCompletion() ---
     for player in list(player_scores.keys()):

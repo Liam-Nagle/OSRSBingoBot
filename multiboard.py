@@ -18,7 +18,10 @@ MAIN_ID = 'main'
 BOARD_META_KEYS = (
     'board_id', 'event_id', 'name', 'label', 'startDate', 'endDate', 'enabled',
     'teamMode', 'teams', 'inCombined', 'weight', 'order',
+    'draft', 'modifiers', 'duplicateDecay',
 )
+# Settings the tile editor must never overwrite (it round-trips whole boards, possibly from a stale copy).
+ADMIN_ONLY_META_KEYS = ('draft', 'modifiers', 'duplicateDecay')
 
 
 def parse_iso_utc(value):
@@ -53,6 +56,9 @@ def normalize_board_meta(doc, default_event_id=MAIN_ID):
         'inCombined': doc.get('inCombined', True),
         'weight': float(doc.get('weight', 1) if doc.get('weight') is not None else 1),
         'order': doc.get('order', 0),
+        'draft': bool(doc.get('draft', False)),
+        'modifiers': [m for m in (doc.get('modifiers') or []) if isinstance(m, dict)],
+        'duplicateDecay': clean_decay(doc.get('duplicateDecay')),
     }
 
 
@@ -101,6 +107,128 @@ def validate_board_in_event(board_window_, event_window):
 
 
 # ----------------------------------------------------------------------------------------------------
+# Modifiers (bonus multipliers) and duplicate decay
+# ----------------------------------------------------------------------------------------------------
+# A modifier makes some drops worth more points while it is active: an item, a boss (the drop's source) or a
+# set of tiles, optionally limited to a date window ("boss of the month", "double-points tiles this month").
+# The multiplier is worked out when the drop arrives and stamped on the completion (tile['completedMult']), so
+# editing a modifier later never rescores what already happened. When several modifiers match one drop the
+# highest wins - multipliers do not stack.
+
+MODIFIER_TYPES = ('item', 'boss', 'tile')
+MAX_MULTIPLIER = 10.0
+
+
+def clean_decay(value):
+    """Duplicate-decay list, e.g. [0.5, 0.25] = 2nd copy scores 50%, 3rd 25%, later copies nothing. [] = off."""
+    out = []
+    for v in value or []:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if f > 0:
+            out.append(round(min(f, MAX_MULTIPLIER), 4))
+    return out
+
+
+def normalize_modifier(raw):
+    """Validated modifier dict. Raises ValueError with a message the admin can read."""
+    if not isinstance(raw, dict):
+        raise ValueError('Modifier must be an object')
+    kind = raw.get('type')
+    if kind not in MODIFIER_TYPES:
+        raise ValueError('Modifier type must be item, boss or tile')
+    targets = raw.get('targets') or []
+    if not isinstance(targets, list) or not targets:
+        raise ValueError('Pick at least one item, boss or tile')
+    if kind == 'tile':
+        try:
+            targets = sorted({int(t) for t in targets})
+        except (TypeError, ValueError):
+            raise ValueError('Tile targets must be tile numbers')
+        if any(t < 0 for t in targets):
+            raise ValueError('Tile targets must be tile numbers')
+    else:
+        targets = [str(t).strip() for t in targets if str(t).strip()]
+        if not targets:
+            raise ValueError('Pick at least one item or boss')
+    try:
+        multiplier = float(raw.get('multiplier'))
+    except (TypeError, ValueError):
+        raise ValueError('Multiplier must be a number')
+    if multiplier <= 0 or multiplier > MAX_MULTIPLIER:
+        raise ValueError(f'Multiplier must be above 0 and at most {MAX_MULTIPLIER:g}')
+    start, end = raw.get('startDate') or None, raw.get('endDate') or None
+    s_dt, e_dt = parse_iso_utc(start), parse_iso_utc(end)
+    if start and not s_dt:
+        raise ValueError('Modifier start date is not a valid date')
+    if end and not e_dt:
+        raise ValueError('Modifier end date is not a valid date')
+    if s_dt and e_dt and e_dt <= s_dt:
+        raise ValueError('Modifier end date must be after its start date')
+    return {
+        'id': str(raw.get('id') or ''),
+        'type': kind,
+        'targets': targets,
+        'multiplier': round(multiplier, 4),
+        'label': (raw.get('label') or '').strip()[:60],
+        'startDate': start,
+        'endDate': end,
+    }
+
+
+def modifier_active(mod, when):
+    return window_contains((parse_iso_utc(mod.get('startDate')), parse_iso_utc(mod.get('endDate'))), when)
+
+
+def drop_multiplier(modifiers, when, item=None, source=None, tile_index=None, same_item=None):
+    """Highest multiplier among the modifiers that match this drop at `when` (naive UTC); 1.0 when none do."""
+    same_item = same_item or (lambda a, b: (a or '').strip().lower() == (b or '').strip().lower())
+    best = 1.0
+    for mod in modifiers or []:
+        if not isinstance(mod, dict) or not modifier_active(mod, when):
+            continue
+        targets = mod.get('targets') or []
+        kind = mod.get('type')
+        if kind == 'item':
+            hit = bool(item) and any(same_item(t, item) for t in targets)
+        elif kind == 'boss':
+            src = (source or '').strip().lower()
+            hit = bool(src) and any(src == str(t).strip().lower() for t in targets)
+        elif kind == 'tile':
+            hit = tile_index is not None and tile_index in targets
+        else:
+            hit = False
+        if hit:
+            best = max(best, float(mod.get('multiplier') or 1))
+    return best
+
+
+def roll_tile_set(tiles, count, rng, exclude=()):
+    """`count` distinct random tile indexes (0-based) that have an item set, never one in `exclude`."""
+    pool = [i for i, t in enumerate(tiles) if t.get('items') and i not in set(exclude)]
+    if count < 1:
+        raise ValueError('Roll at least one tile')
+    if len(pool) < count:
+        raise ValueError(f'Only {len(pool)} tiles are available to roll')
+    return sorted(rng.sample(pool, count))
+
+
+def tile_points(tile, player, decay=()):
+    """
+    Points one player earned from one tile they completed: its value times the multiplier stamped when they
+    completed it, plus any scoring duplicate copies (decay[k] is the share the k+1-th extra copy is worth).
+    """
+    value = tile.get('value', 0) or 0
+    total = value * float((tile.get('completedMult') or {}).get(player, 1) or 1)
+    dups = (tile.get('dupMults') or {}).get(player) or []
+    for k, mult in enumerate(dups[:len(decay)]):
+        total += value * float(mult or 1) * decay[k]
+    return round(total, 2)
+
+
+# ----------------------------------------------------------------------------------------------------
 # Scoring
 # ----------------------------------------------------------------------------------------------------
 
@@ -116,10 +244,11 @@ def _lines(board_size):
     return out
 
 
-def _score_holders(board, holders_of_tile):
+def _score_holders(board, holders_of_tile, points_of=None):
     """
     Score a board for a set of "scorers". holders_of_tile(tile) -> set of scorer keys that count as having
-    completed that tile. Same rules as the live leaderboard (tile value + row/col/diagonal bonuses).
+    completed that tile. points_of(tile, key) -> points that scorer earned from it (default: the tile's value).
+    Same rules as the live leaderboard (tile points + row/col/diagonal bonuses).
     """
     tiles = board.get('tiles', [])
     size = board.get('boardSize', 5)
@@ -131,7 +260,8 @@ def _score_holders(board, holders_of_tile):
         for key in held:
             entry = scores.setdefault(key, {'tiles': 0, 'tile_points': 0, 'line_bonus': 0, 'lines': 0})
             entry['tiles'] += 1
-            entry['tile_points'] += tile.get('value', 0)
+            entry['tile_points'] = round(entry['tile_points'] + (
+                points_of(tile, key) if points_of else tile.get('value', 0)), 2)
 
     for key, entry in scores.items():
         for kind, idx, indexes in _lines(size):
@@ -140,7 +270,7 @@ def _score_holders(board, holders_of_tile):
                 bonus_list = bonuses.get(kind) or []
                 if idx < len(bonus_list):
                     entry['line_bonus'] += bonus_list[idx]
-        entry['points'] = entry['tile_points'] + entry['line_bonus']
+        entry['points'] = round(entry['tile_points'] + entry['line_bonus'], 2)
     return scores
 
 
@@ -152,8 +282,10 @@ def board_scores(board, meta=None):
     team is ignored on a team board (they score nothing there) - the admin assigns everyone.
     """
     meta = meta or normalize_board_meta(board)
+    decay = meta['duplicateDecay']
     if not meta['teamMode']:
-        return _score_holders(board, lambda t: set(t.get('completedBy') or []))
+        return _score_holders(board, lambda t: set(t.get('completedBy') or []),
+                              lambda t, player: tile_points(t, player, decay))
 
     member_team = {}
     for team, members in (meta['teams'] or {}).items():
@@ -163,7 +295,12 @@ def board_scores(board, meta=None):
     def teams_of(tile):
         return {member_team[p] for p in (tile.get('completedBy') or []) if p in member_team}
 
-    scores = _score_holders(board, teams_of)
+    def team_points(tile, team):
+        # A tile counts once for a team; it is worth the best any member earned from it.
+        members = [p for p in (tile.get('completedBy') or []) if member_team.get(p) == team]
+        return max((tile_points(tile, p, decay) for p in members), default=0)
+
+    scores = _score_holders(board, teams_of, team_points)
     for team, entry in scores.items():
         entry['members'] = list((meta['teams'] or {}).get(team, []))
     return scores

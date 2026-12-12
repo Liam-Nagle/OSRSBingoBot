@@ -26,11 +26,13 @@ const BoardsUI = (() => {
     const esc = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const jsq = v => String(v ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const adminPw = () => sessionStorage.getItem('adminPassword');
+    // Draft boards/events are hidden from everyone but the admin, who proves it with this header on reads.
+    const readHeaders = () => (typeof isAdmin !== 'undefined' && isAdmin && adminPw() ? { 'X-Admin-Password': adminPw() } : {});
 
     // ---- index --------------------------------------------------------------------------------
     async function loadIndex() {
         try {
-            const response = await fetch(`${API_URL}/events`);
+            const response = await fetch(`${API_URL}/events`, { headers: readHeaders() });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
             events = data.events || [];
@@ -52,6 +54,7 @@ const BoardsUI = (() => {
     function statusOf(b) {
         const [start, end] = windowOf(b);
         const now = new Date();
+        if (b.meta.draft || b.event.draft) return 'draft';
         if (!b.meta.enabled || !b.event.enabled) return 'off';
         if (start && now < start) return 'upcoming';
         if (end && now > end) return 'ended';
@@ -229,7 +232,7 @@ const BoardsUI = (() => {
         if (!statsDiv) return;
         const requested = serverScopeParam();
         try {
-            const response = await fetch(`${API_URL}/leaderboard?scope=${encodeURIComponent(requested)}`);
+            const response = await fetch(`${API_URL}/leaderboard?scope=${encodeURIComponent(requested)}`, { headers: readHeaders() });
             const data = await response.json();
             if (requested !== serverScopeParam()) return; // user changed scope while this was loading
             if (!response.ok) throw new Error(data.error || 'Could not load standings');
@@ -459,7 +462,7 @@ const BoardsUI = (() => {
                     <div class="ba-event-head">
                         <div><strong>${esc(ev.eventName)}</strong>
                             <span class="pb-muted">${ev.startDate ? new Date(ev.startDate).toLocaleDateString() : '…'} – ${ev.endDate ? new Date(ev.endDate).toLocaleDateString() : '…'}
-                            ${ev.enabled ? '' : ' · disabled'}</span></div>
+                            ${ev.enabled ? '' : ' · disabled'}${ev.draft ? ' · draft (admins only)' : ''}</span></div>
                         <div class="ba-actions">
                             ${ev.event_id === MAIN
                                 ? `<button class="btn-secondary" onclick="BoardsUI.closeAdmin(); openEventConfigModal()">Edit dates</button>`
@@ -498,7 +501,8 @@ const BoardsUI = (() => {
             <label>Event name</label><input id="baEvName" value="${esc(ev.eventName || '')}" placeholder="e.g. 2027 Year">
             <label>Start</label><input type="datetime-local" id="baEvStart" value="${toLocalInput(ev.startDate)}">
             <label>End</label><input type="datetime-local" id="baEvEnd" value="${toLocalInput(ev.endDate)}">
-            <label><input type="checkbox" id="baEvEnabled" ${ev.enabled === false ? '' : 'checked'}> Enabled</label>`,
+            <label><input type="checkbox" id="baEvEnabled" ${ev.enabled === false ? '' : 'checked'}> Enabled</label>
+            <label><input type="checkbox" id="baEvDraft" ${ev.draft ? 'checked' : ''}> Draft - hidden from everyone but admins, and takes no drops, until you untick this</label>`,
             `BoardsUI.adminSaveEvent('${jsq(eventId || '')}')`);
     }
 
@@ -525,6 +529,7 @@ const BoardsUI = (() => {
                 startDate: fromLocalInput(document.getElementById('baEvStart').value),
                 endDate: fromLocalInput(document.getElementById('baEvEnd').value),
                 enabled: document.getElementById('baEvEnabled').checked,
+                draft: document.getElementById('baEvDraft').checked,
             } });
             await adminRender('Event saved.');
         } catch (e) { formError(e.message); }
@@ -571,11 +576,110 @@ const BoardsUI = (() => {
             <label>Weight in combined standings</label><input type="number" id="baWeight" step="0.05" min="0" value="${m.weight}">
             <label><input type="checkbox" id="baInCombined" ${m.inCombined ? 'checked' : ''}> Counts toward the event's combined leaderboard</label>
             <label><input type="checkbox" id="baEnabled" ${m.enabled ? 'checked' : ''}> Enabled (receives drops)</label>
+            ${m.board_id === MAIN ? '' : `<label><input type="checkbox" id="baDraft" ${m.draft ? 'checked' : ''}> Draft - hidden from everyone but admins, and takes no drops, until you untick this</label>`}
+            <label>Duplicate drops <span class="pb-muted">(share of a tile's points each repeat copy scores, e.g. <code>50, 25</code> = 2nd copy 50%, 3rd 25%, then nothing. Blank = repeats score nothing)</span></label>
+            <input id="baDecay" value="${esc((m.duplicateDecay || []).map(v => Math.round(v * 100)).join(', '))}" placeholder="blank = off">
             <label><input type="checkbox" id="baTeamMode" ${m.teamMode ? 'checked' : ''} onchange="document.getElementById('baTeamsBox').style.display=this.checked?'':'none'"> Team board (score by team instead of individually)</label>
             <div id="baTeamsBox" style="${m.teamMode ? '' : 'display:none;'}">
                 <label>Teams <span class="pb-muted">(one per line: <code>Team name: player, player</code>)</span></label>
                 <textarea id="baTeams" rows="5" style="width:100%;">${esc(teamsToText(m.teams))}</textarea>
-            </div>`, `BoardsUI.adminSaveBoard('${jsq(boardId || '')}')`);
+            </div>
+            ${creating ? '<p class="pb-muted">Save the board first, then edit it to add bonus multipliers.</p>' : '<div id="baModifiers"></div>'}`,
+            `BoardsUI.adminSaveBoard('${jsq(boardId || '')}')`);
+        if (!creating) renderModifiers(boardId);
+    }
+
+    // ---- bonus multipliers ("boss of the month", bonus items, double-points tiles) ---------------
+    function describeModifier(mod) {
+        const what = mod.type === 'tile' ? `tile${mod.targets.length > 1 ? 's' : ''} ${mod.targets.map(t => t + 1).join(', ')}`
+            : mod.type === 'boss' ? `drops from ${mod.targets.join(', ')}` : mod.targets.join(', ');
+        const fmt = d => new Date(d).toLocaleDateString();
+        const when = mod.startDate || mod.endDate ? ` · ${mod.startDate ? fmt(mod.startDate) : '…'} – ${mod.endDate ? fmt(mod.endDate) : '…'}` : ' · whole board';
+        return `<strong>×${mod.multiplier}</strong> ${esc(what)}${mod.label ? ` <em>(${esc(mod.label)})</em>` : ''}<span class="pb-muted">${when}</span>`;
+    }
+
+    function renderModifiers(boardId, note) {
+        const host = document.getElementById('baModifiers');
+        if (!host) return;
+        const b = boards.find(x => x.meta.board_id === boardId);
+        const list = (b && b.meta.modifiers) || [];
+        host.innerHTML = `
+            <h4 style="margin:14px 0 4px;">🎯 Bonus multipliers</h4>
+            <p class="pb-muted">Make a boss, item or set of tiles worth more points for a while. Applies to drops that happen after you add it; the highest multiplier wins if several match. Tiles already completed keep what they scored.</p>
+            ${note ? `<div class="pb-note">${esc(note)}</div>` : ''}
+            ${list.length ? `<ul class="ba-mod-list">${list.map(mod => `<li>${describeModifier(mod)}
+                <button type="button" class="btn-secondary" onclick="BoardsUI.deleteModifier('${jsq(boardId)}','${jsq(mod.id)}')">Remove</button></li>`).join('')}</ul>`
+                : '<p class="pb-muted">None yet.</p>'}
+            <div class="ba-mod-form">
+                <select id="bmType" onchange="BoardsUI.modTypeChanged()">
+                    <option value="boss">Boss (all drops from it)</option><option value="item">Item(s)</option><option value="tile">Tile number(s)</option></select>
+                <input id="bmTargets" placeholder="e.g. Zulrah">
+                <input id="bmMult" type="number" step="0.25" min="0.25" max="10" value="2" style="width:80px;" title="Multiplier">
+                <input id="bmLabel" placeholder="Label (optional) e.g. Boss of the month" maxlength="60">
+                <label>From <input type="datetime-local" id="bmStart"></label>
+                <label>To <input type="datetime-local" id="bmEnd"></label>
+                <div>
+                    <button type="button" class="btn-secondary" onclick="BoardsUI.fillMonth(0)">This month</button>
+                    <button type="button" class="btn-secondary" onclick="BoardsUI.fillMonth(1)">Next month</button>
+                    <button type="button" class="btn-save" onclick="BoardsUI.addModifier('${jsq(boardId)}')">Add multiplier</button>
+                </div>
+                <div>
+                    <strong>Or roll random tiles:</strong>
+                    <input id="bmRollCount" type="number" min="1" value="5" style="width:60px;"> tiles
+                    <button type="button" class="btn-secondary" onclick="BoardsUI.rollTiles('${jsq(boardId)}')">🎲 Roll them (uses the multiplier and dates above)</button>
+                </div>
+                <p id="bmError" style="color:#8b1a1a; display:none;"></p>
+            </div>`;
+    }
+
+    function modTypeChanged() {
+        const t = document.getElementById('bmType').value;
+        document.getElementById('bmTargets').placeholder = t === 'boss' ? 'e.g. Zulrah' : t === 'item' ? 'e.g. Dragon claws, Abyssal whip' : 'e.g. 3, 7, 12 (as numbered on the board)';
+    }
+
+    // Fill the From/To boxes with a calendar month (0 = this month, 1 = next) in the admin's local time.
+    function fillMonth(offset) {
+        const now = new Date();
+        const start = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+        const end = new Date(now.getFullYear(), now.getMonth() + offset + 1, 0, 23, 59);
+        document.getElementById('bmStart').value = toLocalInput(start.toISOString());
+        document.getElementById('bmEnd').value = toLocalInput(end.toISOString());
+    }
+
+    function modError(msg) {
+        const el = document.getElementById('bmError');
+        if (el) { el.textContent = msg; el.style.display = 'block'; }
+    }
+
+    function readModifierInputs() {
+        const type = document.getElementById('bmType').value;
+        const raw = document.getElementById('bmTargets').value.split(',').map(x => x.trim()).filter(Boolean);
+        return {
+            type,
+            targets: type === 'tile' ? raw.map(n => parseInt(n, 10) - 1).filter(n => !isNaN(n)) : raw,
+            multiplier: parseFloat(document.getElementById('bmMult').value),
+            label: document.getElementById('bmLabel').value.trim(),
+            startDate: fromLocalInput(document.getElementById('bmStart').value),
+            endDate: fromLocalInput(document.getElementById('bmEnd').value),
+        };
+    }
+
+    async function modifierRequest(boardId, payload, note) {
+        try {
+            await adminPost('/admin/modifiers', { boardId, ...payload });
+            await loadIndex();
+            renderModifiers(boardId, note);
+        } catch (e) { modError(e.message); }
+    }
+
+    const addModifier = boardId => modifierRequest(boardId, { action: 'save', modifier: readModifierInputs() }, 'Multiplier added.');
+    const deleteModifier = (boardId, id) => modifierRequest(boardId, { action: 'delete', id }, 'Multiplier removed.');
+    function rollTiles(boardId) {
+        const m = readModifierInputs();
+        return modifierRequest(boardId, {
+            action: 'roll_tiles', count: parseInt(document.getElementById('bmRollCount').value, 10),
+            multiplier: m.multiplier, startDate: m.startDate, endDate: m.endDate, label: m.label || undefined,
+        }, 'Random tiles rolled - they show a bonus badge on the board.');
     }
 
     async function adminSaveBoard(boardId) {
@@ -592,7 +696,11 @@ const BoardsUI = (() => {
             enabled: document.getElementById('baEnabled').checked,
             teamMode: document.getElementById('baTeamMode').checked,
             teams: textToTeams(document.getElementById('baTeams').value || ''),
+            duplicateDecay: (document.getElementById('baDecay').value || '').split(',')
+                .map(v => parseFloat(v)).filter(v => !isNaN(v) && v > 0).map(v => v / 100),
         };
+        const draftBox = document.getElementById('baDraft');
+        if (draftBox) board.draft = draftBox.checked;
         if (!creating) delete board.event_id;
         if (creating) board.boardSize = parseInt(document.getElementById('baSize').value, 10) || 5;
         try {
@@ -626,6 +734,8 @@ const BoardsUI = (() => {
         hasAnalyticsScope, applyAnalyticsScope, analyticsScopeQuery,
         openAdmin, closeAdmin, adminEventForm, adminSaveEvent, adminDeleteEvent,
         adminBoardForm, adminSaveBoard, adminDeleteBoard,
+        addModifier, deleteModifier, rollTiles, modTypeChanged, fillMonth, readHeaders,
+        activeModifiers: () => (current() ? (current().meta.modifiers || []) : []),
         get boards() { return boards; }, get events() { return events; },
     };
 })();

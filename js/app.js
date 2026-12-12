@@ -901,7 +901,8 @@
         async function refreshFromAPI(force = false) {
             try {
                 const boardAtRequest = currentBoardId();
-                const response = await fetch(`${API_URL}/bingo${boardQ()}`);
+                const response = await fetch(`${API_URL}/bingo${boardQ()}`,
+                    { headers: typeof BoardsUI !== 'undefined' ? BoardsUI.readHeaders() : {} });
                 if (response.ok && boardAtRequest === currentBoardId()) {
                     const newData = await response.json();
 
@@ -940,7 +941,62 @@
             }
         }
 
+        // Points a player earned from one tile they completed: its value times the bonus multiplier stamped when they
+        // completed it, plus any scoring duplicate copies (the board's duplicateDecay). Mirrors multiboard.tile_points.
+        function tilePointsFor(tile, player) {
+            const value = tile.value || 0;
+            let total = value * Number((tile.completedMult || {})[player] || 1);
+            const decay = bingoData.duplicateDecay || [];
+            ((tile.dupMults || {})[player] || []).slice(0, decay.length).forEach((mult, k) => {
+                total += value * Number(mult || 1) * decay[k];
+            });
+            return Math.round(total * 100) / 100;
+        }
+
+        // Bonus multipliers that are live right now for a tile (item/tile ones; a boss one applies to a whole boss).
+        function activeTileBonus(tile, index) {
+            const now = Date.now();
+            let best = 1;
+            (bingoData.modifiers || []).forEach(mod => {
+                if (mod.startDate && now < new Date(mod.startDate)) return;
+                if (mod.endDate && now > new Date(mod.endDate)) return;
+                const hit = mod.type === 'tile' ? mod.targets.includes(index)
+                    : mod.type === 'item' ? (tile.items || []).some(it => mod.targets.some(t => String(t).toLowerCase() === String(it).toLowerCase()))
+                    : false;
+                if (hit) best = Math.max(best, Number(mod.multiplier) || 1);
+            });
+            return best;
+        }
+
+        const escapeHtml = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+        function renderModifierBanner() {
+            const board = document.getElementById('bingoBoard');
+            if (!board) return;
+            let banner = document.getElementById('modifierBanner');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'modifierBanner';
+                board.parentNode.insertBefore(banner, board);
+            }
+            const now = Date.now();
+            const live = (bingoData.modifiers || []).filter(m =>
+                (!m.startDate || now >= new Date(m.startDate)) && (!m.endDate || now <= new Date(m.endDate)));
+            const fmt = d => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+            const parts = live.map(m => {
+                const what = m.type === 'tile' ? `tile${m.targets.length > 1 ? 's' : ''} ${m.targets.map(t => t + 1).join(', ')}`
+                    : m.type === 'boss' ? `drops from ${m.targets.join(', ')}` : m.targets.join(', ');
+                const until = m.endDate ? ` until ${fmt(m.endDate)}` : '';
+                return `<span class="mod-chip">×${m.multiplier} ${m.label ? `${escapeHtml(m.label)}: ` : ''}${escapeHtml(what)}${until}</span>`;
+            });
+            const decay = (bingoData.duplicateDecay || []).map(v => Math.round(v * 100) + '%').join(' → ');
+            const draft = bingoData.draft ? '<span class="mod-chip mod-draft">📝 Draft - only admins can see this board</span>' : '';
+            banner.innerHTML = draft + parts.join('') + (decay ? `<span class="mod-chip">Duplicate drops score ${decay}</span>` : '');
+            banner.style.display = banner.innerHTML ? '' : 'none';
+        }
+
         function renderBoard() {
+            renderModifierBanner();
             console.log('🔄 renderBoard called, bonusOverlayVisible:', bonusOverlayVisible);
             const board = document.getElementById('bingoBoard');
             if (!board) {
@@ -1001,7 +1057,7 @@
                 tileEl.innerHTML = `
                     <div class="tile-content">${displayName}</div>
                     ${imagesHtml}
-                    <div class="tile-value">${tile.value} points</div>
+                    <div class="tile-value">${tile.value} points${activeTileBonus(tile, index) > 1 ? ` <span class="tile-bonus-badge" title="Bonus multiplier active">×${activeTileBonus(tile, index)}</span>` : ''}</div>
                     ${progressHtml}
                     ${itemCountHtml}
                     ${players ? `<div class="tile-players">${players}</div>` : ''}
@@ -1634,7 +1690,7 @@
                         };
                     }
                     playerScores[player].tiles++;
-                    playerScores[player].points += tile.value;
+                    playerScores[player].points += tilePointsFor(tile, player);
                 });
             });
 
@@ -6823,6 +6879,17 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.17.0",
+                date: "2026-12-11",
+                title: "Bonus multipliers and duplicate drops",
+                changes: [
+                    { type: "feature", text: "Boards can now have bonus multipliers: a boss of the month, bonus items, or a set of double-points tiles, each with its own dates. Live bonuses are shown above the board and as a badge on the affected tiles." },
+                    { type: "feature", text: "Admins can roll a random set of tiles to be worth extra points for a month." },
+                    { type: "feature", text: "Boards can now score duplicate drops: a repeat of an item you already have earns a share of the tile's points (for example 50% for the second copy, 25% for the third)." },
+                    { type: "improvement", text: "The Year in Review points now include bonus multipliers and duplicate drops." }
+                ]
+            },
             {
                 version: "v2.16.1",
                 date: "2026-10-16",
