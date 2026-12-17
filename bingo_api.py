@@ -16,6 +16,7 @@ from multiboard import MAIN_ID
 import io
 from datetime import datetime, timedelta, timezone
 from pymongo import MongoClient
+from bson import ObjectId
 import requests
 import random
 from datetime import datetime
@@ -2092,7 +2093,7 @@ def admin_login():
         return jsonify({'success': False, 'message': 'Incorrect password'}), 401
 
 
-def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso, source=None):
+def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso, source=None, quantity=1):
     """
     Check one drop against one board's tiles, marking any tile it completes. Mutates bingo_data.
     Returns (updated, completed_tiles). The board's modifiers decide the multiplier stamped on each completion;
@@ -2116,6 +2117,42 @@ def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso, s
         return mult
 
     for index, tile in enumerate(bingo_data['tiles']):
+        if tile.get('free'):
+            continue   # a free square is already done for everyone
+        if tile.get('rule'):
+            # Counting tile (SUM / EACH / AND_OR / OR_AND): every matching drop adds to this player's counters.
+            repeating = player_name in tile['completedBy']
+            if repeating and not (tile.get('ruleRepeat')
+                                  and len((tile.get('dupMults') or {}).get(player_name) or []) < len(decay)):
+                continue
+            try:
+                rule = multiboard.normalize_rule(tile['rule'])
+            except ValueError:
+                continue
+            if repeating:
+                # Opted-in repeats: count the rule again from zero; each full round is a scoring duplicate.
+                counts = tile.setdefault('repeatProgress', {}).setdefault(player_name, {})
+                if multiboard.rule_apply(rule, counts, item_name, quantity, _same_item):
+                    updated = True
+                    if multiboard.rule_progress(rule, counts)[2]:
+                        tile.setdefault('dupMults', {}).setdefault(player_name, []).append(multiplier_for(index))
+                        tile['repeatProgress'].pop(player_name, None)
+                        print(f"   Tile {index + 1}: {player_name} completed the rule again (duplicate)")
+                continue
+            counts = tile.setdefault('ruleProgress', {}).setdefault(player_name, {})
+            if not multiboard.rule_apply(rule, counts, item_name, quantity, _same_item):
+                continue
+            updated = True
+            have, need, done = multiboard.rule_progress(rule, counts)
+            print(f"   Tile {index + 1}: {player_name} now {have}/{need} ({rule['mode']})")
+            if done:
+                tile['completedBy'].append(player_name)
+                tile.setdefault('completedAt', {})[player_name] = completed_at_iso
+                stamp_completion(tile, index)
+                completed_tiles.append({'tile': index + 1, 'items': tile['items'], 'value': tile['value']})
+                print(f"   ✅ Tile {index + 1} COMPLETED by {player_name} ({rule['mode']} rule)!")
+            continue
+
         if not tile['items']:
             continue
 
@@ -2195,6 +2232,50 @@ def _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso, s
                             print(f"      → {player_name} already completed this tile")
                     break
 
+    # Line capture: on a board that banks completed lines, finishing one banks its points and resets its tiles.
+    if completed_tiles and bingo_data.get('lineReset') and not bingo_data.get('teamMode'):
+        multiboard.capture_lines(bingo_data, player_name, completed_at_iso, decay)
+
+    return updated, completed_tiles
+
+
+def _apply_drop_everywhere(tenant_id, player_name, item_name, completed_at_iso, source=None, quantity=1):
+    """
+    Fan a drop out to every board that is live at the drop's time: the original board plus any extra boards
+    (a year-long, a 6-month, monthly...) whose window contains it. The same item on several boards scores on
+    each of them. Returns (updated, completed_tiles).
+    """
+    collections = get_tenant_collections(tenant_id)
+    try:
+        drop_when = multiboard.parse_iso_utc(completed_at_iso) or datetime.utcnow()
+    except Exception:
+        drop_when = datetime.utcnow()
+    try:
+        target_boards = active_boards_at(collections, drop_when)
+    except Exception as e:
+        print(f"[!] Could not resolve active boards, falling back to the main board: {e}")
+        target_boards = [{'meta': multiboard.normalize_board_meta({'board_id': MAIN_ID})}]
+    if not any(b['meta']['board_id'] == MAIN_ID for b in target_boards) and not USE_MONGODB:
+        target_boards.append({'meta': multiboard.normalize_board_meta({'board_id': MAIN_ID})})
+
+    updated = False
+    completed_tiles = []
+    for target in target_boards:
+        board_id = target['meta']['board_id']
+        bingo_data = load_bingo_data(tenant_id, board_id)
+        if not bingo_data:
+            continue
+        print(f"[*] Checking {len(bingo_data['tiles'])} tiles on board '{target['meta']['name']}'...")
+        board_updated, board_completed = _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso,
+                                                              source=source, quantity=quantity)
+        if board_updated:
+            save_bingo_data(bingo_data, tenant_id, board_id)
+            updated = True
+        for entry in board_completed:
+            if board_id != MAIN_ID:
+                entry['board'] = target['meta']['name']
+                entry['board_id'] = board_id
+            completed_tiles.append(entry)
     return updated, completed_tiles
 
 
@@ -2270,39 +2351,8 @@ def record_drop():
     except (ValueError, AttributeError):
         completed_at_iso = datetime.utcnow().isoformat()
 
-    # Fan the drop out to every board that is live at the drop's time: the original board plus any extra
-    # boards (a year-long, a 6-month, monthly...) whose window contains it. The same item on several boards
-    # scores on each of them.
-    try:
-        drop_when = multiboard.parse_iso_utc(completed_at_iso) or datetime.utcnow()
-    except Exception:
-        drop_when = datetime.utcnow()
-    try:
-        target_boards = active_boards_at(collections, drop_when)
-    except Exception as e:
-        print(f"[!] Could not resolve active boards, falling back to the main board: {e}")
-        target_boards = [{'meta': multiboard.normalize_board_meta({'board_id': MAIN_ID})}]
-    if not any(b['meta']['board_id'] == MAIN_ID for b in target_boards) and not USE_MONGODB:
-        target_boards.append({'meta': multiboard.normalize_board_meta({'board_id': MAIN_ID})})
-
-    updated = False
-    completed_tiles = []
-    for target in target_boards:
-        board_id = target['meta']['board_id']
-        bingo_data = load_bingo_data(tenant_id, board_id)
-        if not bingo_data:
-            continue
-        print(f"[*] Checking {len(bingo_data['tiles'])} tiles on board '{target['meta']['name']}'...")
-        board_updated, board_completed = _apply_drop_to_board(bingo_data, player_name, item_name, completed_at_iso,
-                                                                  source=source)
-        if board_updated:
-            save_bingo_data(bingo_data, tenant_id, board_id)
-            updated = True
-        for entry in board_completed:
-            if board_id != MAIN_ID:
-                entry['board'] = target['meta']['name']
-                entry['board_id'] = board_id
-            completed_tiles.append(entry)
+    updated, completed_tiles = _apply_drop_everywhere(tenant_id, player_name, item_name, completed_at_iso,
+                                                      source=source, quantity=quantity)
 
     if updated:
         print(f"[OK] Saved updated board data")
@@ -2327,7 +2377,7 @@ def record_drop():
 @app.route('/manual-drop', methods=['POST'])
 @limiter.limit("30 per minute")
 def manual_drop():
-    """Manually add a drop to history ONLY (does NOT check tiles)"""
+    """Admin logs a drop the bot missed. With applyToBoard it also counts exactly like a bot drop."""
     data = request.json
     password = data.get('password')
     tenant = get_tenant_from_request()
@@ -2348,6 +2398,18 @@ def manual_drop():
         print(f"[X] Missing data. Received: {data}")
         return jsonify({'error': 'Missing player or item'}), 400
 
+    source = (data.get('source') or '').strip() or None
+    apply_to_board = bool(data.get('applyToBoard'))
+    try:
+        quantity = max(1, int(data.get('quantity') or 1))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Quantity must be a whole number'}), 400
+    when = datetime.utcnow()
+    if data.get('timestamp'):
+        when = multiboard.parse_iso_utc(data['timestamp'])
+        if not when:
+            return jsonify({'error': 'Could not read the date'}), 400
+
     print(f"\n{'=' * 60}")
     print(f"[MANUAL DROP]")
     print(f"   Player: {player_name}")
@@ -2361,17 +2423,27 @@ def manual_drop():
                 'player': player_name,
                 'item': item_name,
                 'drop_type': 'loot',
-                'source': 'Manual Entry',
+                'source': source or 'Manual Entry',
+                'manual': True,
                 'value': 0,
                 'value_string': '',
-                'timestamp': datetime.utcnow()
+                'quantity': quantity,
+                'timestamp': when
             })
             print(f"[OK] Saved to history collection")
             print(f"{'=' * 60}\n")
-            return jsonify({
-                'success': True,
-                'message': f'Added {item_name} to {player_name}\'s history'
-            })
+            message = f'Added {item_name} to {player_name}\'s history'
+            completed_tiles = []
+            if apply_to_board:
+                updated, completed_tiles = _apply_drop_everywhere(
+                    tenant_id, player_name, item_name, when.isoformat(), source=source, quantity=quantity)
+                if completed_tiles:
+                    message += f' and completed {len(completed_tiles)} tile(s)'
+                elif updated:
+                    message += ' and counted it towards the board'
+                else:
+                    message += '. It did not match any open tile on a board that was live then'
+            return jsonify({'success': True, 'message': message, 'completedTiles': completed_tiles})
         except Exception as e:
             print(f"[X] Error saving to history: {e}")
             return jsonify({'error': f'Failed to save: {str(e)}'}), 500
@@ -3011,6 +3083,24 @@ def update_board():
     board_id = data.pop('boardId', None) or MAIN_ID
     if board_id != MAIN_ID and load_bingo_data(tenant_id, board_id) is None:
         return jsonify({'error': 'Board not found'}), 404
+    for number, tile in enumerate(data.get('tiles') or [], start=1):
+        if not isinstance(tile, dict):
+            continue
+        if tile.get('rule'):
+            try:
+                tile['rule'] = multiboard.normalize_rule(tile['rule'])
+            except ValueError as e:
+                return jsonify({'error': f'Tile {number}: {e}'}), 400
+            # The tile's item list is what the board shows and searches by; keep it in step with the rule.
+            tile['items'] = multiboard.rule_items(tile['rule'])
+            tile.pop('requiredItems', None)
+            tile.pop('requireAllItems', None)
+        else:
+            tile.pop('rule', None)
+            tile.pop('ruleProgress', None)
+        if not (tile.get('rule') and tile.get('ruleRepeat')):
+            tile.pop('ruleRepeat', None)
+            tile.pop('repeatProgress', None)
     save_bingo_data(data, tenant_id=tenant_id, board_id=board_id)
     return jsonify({'success': True})
 
@@ -3511,6 +3601,19 @@ def admin_save_board():
                 return jsonify({'error': str(e)}), 400
         if 'duplicateDecay' in incoming:
             merged_meta['duplicateDecay'] = multiboard.clean_decay(incoming.get('duplicateDecay'))
+        merged_meta['lineReset'] = bool(merged_meta.get('lineReset', False))
+        if merged_meta['lineReset'] and merged_meta.get('teamMode'):
+            return jsonify({'error': 'Line capture is for individual boards, not team boards'}), 400
+        if 'setBonuses' in incoming:
+            tile_count = current.get('tileCount', 0) if current else (
+                int(incoming.get('boardSize') or 5) ** 2)
+            if data.get('copyFrom') and not current:
+                source_doc = load_bingo_data(tenant_id, data['copyFrom']) or {}
+                tile_count = len(source_doc.get('tiles', [])) or tile_count
+            try:
+                merged_meta['setBonuses'] = multiboard.normalize_set_bonuses(incoming.get('setBonuses'), tile_count)
+            except ValueError as e:
+                return jsonify({'error': str(e)}), 400
         teams = merged_meta.get('teams') or {}
         if not isinstance(teams, dict) or any(not isinstance(v, list) for v in teams.values()):
             return jsonify({'error': 'Teams must map a team name to a list of players'}), 400
@@ -3522,7 +3625,7 @@ def admin_save_board():
                 seen[member] = team
 
         meta_fields = {k: merged_meta[k] for k in multiboard.BOARD_META_KEYS
-                       if k in merged_meta and k not in ('board_id',)}
+                       if k in merged_meta and k not in ('board_id', 'adjustments')}
         meta_fields['event_id'] = event_id
 
         if board_id == MAIN_ID:
@@ -3537,11 +3640,17 @@ def admin_save_board():
             if data.get('copyFrom'):
                 source = load_bingo_data(tenant_id, data['copyFrom'])
             if source:
-                doc = {k: v for k, v in source.items() if k not in multiboard.BOARD_META_KEYS and k != 'itemProgress'}
+                doc = {k: v for k, v in source.items()
+                       if k not in multiboard.BOARD_META_KEYS and k not in ('itemProgress', 'captures')}
+                # The board's design carries over (tile numbers are unchanged); modifiers are dated, so they don't.
+                for design_key in ('duplicateDecay', 'setBonuses', 'lineReset'):
+                    if design_key in source and design_key not in incoming:
+                        meta_fields[design_key] = source[design_key]
                 doc['tiles'] = []
                 for tile in source.get('tiles', []):
                     fresh = {k: v for k, v in tile.items()
-                             if k not in ('completedBy', 'completedAt', 'itemProgress', 'completedMult', 'dupMults')}
+                             if k not in ('completedBy', 'completedAt', 'itemProgress', 'completedMult', 'dupMults',
+                                          'ruleProgress', 'repeatProgress')}
                     fresh['completedBy'] = []
                     fresh['completedAt'] = {}
                     doc['tiles'].append(fresh)
@@ -4375,47 +4484,15 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
         idx = row * board_size + col
         return tiles[idx] if 0 <= idx < len(tiles) else {}
 
-    # --- tile points (sum of completed tiles' value) ---
+    # --- points: the same scorer the leaderboard uses (multipliers, duplicates, free squares, set bonuses,
+    # banked lines), so the recap can never disagree with the standings ---
+    board_meta = multiboard.normalize_board_meta({**board, 'teamMode': False})
     player_scores = {}
-    for tile in tiles:
-        for player in tile.get('completedBy', []):
-            entry = player_scores.setdefault(player, {'tiles': 0, 'points': 0})
-            entry['tiles'] += 1
-            entry['points'] = round(entry['points'] + multiboard.tile_points(tile, player, decay), 2)
-
-    # --- line completion bonuses (rows/cols/diagonals), mirrors checkLineCompletion() ---
-    for player in list(player_scores.keys()):
-        bonus = 0
-        rows_list = line_bonuses.get('rows', [])
-        cols_list = line_bonuses.get('cols', [])
-        diags_list = line_bonuses.get('diags', [])
-
-        lines_done = 0   # full rows/cols/diagonals, whether or not they carry a bonus (Bingo! badge)
-
-        for row in range(board_size):
-            if all(player in tile_at(row, col).get('completedBy', []) for col in range(board_size)):
-                lines_done += 1
-                if row < len(rows_list):
-                    bonus += rows_list[row]
-
-        for col in range(board_size):
-            if all(player in tile_at(row, col).get('completedBy', []) for row in range(board_size)):
-                lines_done += 1
-                if col < len(cols_list):
-                    bonus += cols_list[col]
-
-        if all(player in tile_at(i, i).get('completedBy', []) for i in range(board_size)):
-            lines_done += 1
-            if len(diags_list) > 0:
-                bonus += diags_list[0]
-        if all(player in tile_at(i, board_size - 1 - i).get('completedBy', []) for i in range(board_size)):
-            lines_done += 1
-            if len(diags_list) > 1:
-                bonus += diags_list[1]
-
-        player_scores[player]['points'] += bonus
-        player_scores[player]['bonus'] = bonus
-        player_scores[player]['lines'] = lines_done
+    for player, sc in multiboard.board_scores(board, board_meta).items():
+        player_scores[player] = {
+            'tiles': sc['tiles'], 'points': sc['points'],
+            'bonus': round(sc['line_bonus'] + sc.get('set_bonus', 0), 2), 'lines': sc['lines'],
+        }
 
     # --- first/last tile completed per player + event-wide earliest/latest (First Blood/Closer) ---
     first_last = {}
@@ -4423,14 +4500,22 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
     event_latest = None
     completion_times = {}   # player -> [naive-UTC datetimes], for Speed Demon / Last-Minute Hero
     lone_tiles = {}         # player -> tiles nobody else completed, for Lone Wolf
-    for tile in tiles:
-        completers = tile.get('completedBy', [])
+    banked = {}   # tile index -> [(player, completedAt)] for completions cleared by line capture
+    for player, records in (board.get('captures') or {}).items():
+        for record in records:
+            for index, saved in (record.get('removed') or {}).items():
+                banked.setdefault(int(index), []).append((player, saved.get('completedAt')))
+    for index, tile in enumerate(tiles):
+        completers = set(tile.get('completedBy') or []) | {player for player, _ in banked.get(index, [])}
         if len(completers) == 1:
-            lone_tiles[completers[0]] = lone_tiles.get(completers[0], 0) + 1
+            only = next(iter(completers))
+            lone_tiles[only] = lone_tiles.get(only, 0) + 1
         first_item = (tile.get('items') or [None])[0]
         first_item_name = first_item.get('name') if isinstance(first_item, dict) else first_item
         title = tile.get('displayTitle') or first_item_name or 'a tile'
-        for player, iso in (tile.get('completedAt') or {}).items():
+        for player, iso in list((tile.get('completedAt') or {}).items()) + banked.get(index, []):
+            if not iso:
+                continue
             done_at = _parse_iso_utc(iso)
             if done_at:
                 completion_times.setdefault(player, []).append(done_at)
@@ -5508,6 +5593,31 @@ def get_personal_bests():
         return jsonify({'error': f'Failed to fetch PBs: {str(e)}'}), 500
 
 
+def _complete_tile_by_hand(bingo_data, tile_index, player_name, when, item='', source=None):
+    """
+    Mark a tile done without a drop, with whatever bonus applies and line capture. The bonus is worked out from
+    what we know: the tile, the date, the tile's items (narrowed to one if the admin says which) and the boss if
+    given. Returns a short description of the extras, for the admin's message.
+    """
+    tile = bingo_data['tiles'][tile_index]
+    mult = max(multiboard.drop_multiplier(bingo_data.get('modifiers') or [], when, item=name, source=source,
+                                          tile_index=tile_index, same_item=_same_item)
+               for name in ([item] if item else (tile.get('items') or [None])))
+    tile.setdefault('completedBy', []).append(player_name)
+    tile.setdefault('completedAt', {})[player_name] = when.isoformat()
+    tile.setdefault('completedMult', {}).pop(player_name, None)
+    message = ''
+    if mult != 1:
+        tile['completedMult'][player_name] = mult
+        message += f' with a x{mult:g} bonus'
+    if bingo_data.get('lineReset') and not bingo_data.get('teamMode'):
+        record = multiboard.capture_lines(bingo_data, player_name, when.isoformat(),
+                                          multiboard.clean_decay(bingo_data.get('duplicateDecay')))
+        if record:
+            message += f". That finished a line: {record['tile_points'] + record['line_bonus']:g} points banked and its tiles reset"
+    return message
+
+
 @app.route('/manual-override', methods=['POST'])
 @limiter.limit("60 per minute")
 def manual_override():
@@ -5541,40 +5651,213 @@ def manual_override():
     tile = bingo_data['tiles'][tile_index]
 
     if action == 'add':
-        if player_name not in tile['completedBy']:
-            tile['completedBy'].append(player_name)
-            # No drop event backs a manual override, so stamp it with "now" rather
-            # than leaving it unresolved on the Timeline.
-            tile.setdefault('completedAt', {})[player_name] = datetime.utcnow().isoformat()
-            save_bingo_data(bingo_data, tenant_id, override_board)
-            print(f"[OK] Manual override: Added {player_name} to tile {tile_index + 1}")
-            return jsonify({
-                'success': True,
-                'message': f'Added {player_name} to tile {tile_index + 1}'
-            })
-        else:
-            return jsonify({
-                'success': False,
-                'message': f'{player_name} already completed this tile'
-            })
+        if player_name in tile['completedBy']:
+            return jsonify({'success': False, 'message': f'{player_name} already completed this tile'})
+        when = datetime.utcnow()
+        if data.get('timestamp'):
+            when = multiboard.parse_iso_utc(data['timestamp'])
+            if not when:
+                return jsonify({'error': 'Could not read the date'}), 400
+        message = f'Added {player_name} to tile {tile_index + 1}' + _complete_tile_by_hand(
+            bingo_data, tile_index, player_name, when, item=(data.get('item') or '').strip(),
+            source=(data.get('source') or '').strip() or None)
+        save_bingo_data(bingo_data, tenant_id, override_board)
+        print(f"[OK] Manual override: {message}")
+        return jsonify({'success': True, 'message': message})
 
     elif action == 'remove':
-        if player_name in tile['completedBy']:
-            tile['completedBy'].remove(player_name)
-            tile.get('completedAt', {}).pop(player_name, None)
-            save_bingo_data(bingo_data, tenant_id, override_board)
-            print(f"[OK] Manual override: Removed {player_name} from tile {tile_index + 1}")
-            return jsonify({
-                'success': True,
-                'message': f'Removed {player_name} from tile {tile_index + 1}'
-            })
-        else:
-            return jsonify({
-                'success': False,
-                'message': f'{player_name} has not completed this tile'
-            })
+        if player_name not in tile['completedBy']:
+            return jsonify({'success': False, 'message': f'{player_name} has not completed this tile'})
+        multiboard.remove_from_tile(tile, player_name)
+        save_bingo_data(bingo_data, tenant_id, override_board)
+        print(f"[OK] Manual override: Removed {player_name} from tile {tile_index + 1}")
+        return jsonify({'success': True, 'message': f'Removed {player_name} from tile {tile_index + 1}'})
 
     return jsonify({'error': 'Invalid action'}), 400
+
+
+def _tile_name(tile):
+    return tile.get('displayTitle') or (tile.get('items') or ['Empty tile'])[0]
+
+
+def _progress_rows(tile, player):
+    """[(item, count, need)] for a tile that counts towards completion; [] for an ordinary tile."""
+    if tile.get('rule'):
+        try:
+            rule = multiboard.normalize_rule(tile['rule'])
+        except ValueError:
+            return []
+        counts = (tile.get('ruleProgress') or {}).get(player) or {}
+        if rule['mode'] == 'SUM':
+            needs = {name: rule['target'] for name in rule['items']}
+        else:
+            entries = rule['items'] if rule['mode'] == 'EACH' else [
+                e for group in (rule.get('groups') or rule.get('options')) for e in group]
+            needs = {e['name']: e['need'] for e in entries}
+        return [(name, int(counts.get(name, 0)), need) for name, need in needs.items()]
+    required = tile.get('requiredItems') or []
+    if len(required) > 1:
+        got = (tile.get('itemProgress') or {}).get(player) or []
+        return [(name, int(any(_same_item(name, g) for g in got)), 1) for name in required]
+    return []
+
+
+def _manual_drop_query(player):
+    # Only drops an admin typed in can be removed here (older ones are recognised by their source).
+    return {'player': player, '$or': [{'manual': True}, {'source': 'Manual Entry'}]}
+
+
+def _manual_drops(collections, player):
+    rows = collections['history'].find(_manual_drop_query(player)).sort('timestamp', -1).limit(50)
+    return [{'id': str(d['_id']), 'item': d.get('item'), 'quantity': d.get('quantity', 1),
+             'at': _iso(d.get('timestamp'))} for d in rows]
+
+
+def _player_view(board, meta, player):
+    """Everything one player has on one board, for the admin's fix screen."""
+    completions, progress = [], []
+    for index, tile in enumerate(board.get('tiles', [])):
+        if player in (tile.get('completedBy') or []):
+            completions.append({
+                'tile': index, 'name': _tile_name(tile), 'at': (tile.get('completedAt') or {}).get(player),
+                'multiplier': (tile.get('completedMult') or {}).get(player, 1),
+                'repeats': len((tile.get('dupMults') or {}).get(player) or [])})
+        else:
+            rows = _progress_rows(tile, player)
+            if any(count for _, count, _ in rows):
+                progress.extend({'tile': index, 'name': _tile_name(tile), 'item': item, 'count': count,
+                                 'need': need} for item, count, need in rows)
+    captures = []
+    for record in (board.get('captures') or {}).get(player) or []:
+        names = [f"Row {ln['index'] + 1}" if ln['kind'] == 'rows'
+                 else f"Column {ln['index'] + 1}" if ln['kind'] == 'cols' else 'Diagonal'
+                 for ln in record.get('lines') or []]
+        captures.append({'id': record.get('id'), 'at': record.get('at'), 'lines': ', '.join(names),
+                         'points': round(record.get('tile_points', 0) + record.get('line_bonus', 0), 2),
+                         'tiles': [i + 1 for i in record.get('tileIdx') or []], 'canUndo': 'removed' in record})
+    mine = multiboard.board_scores(board, {**meta, 'teamMode': False}).get(player) or {}
+    return {'points': mine.get('points', 0), 'tiles': mine.get('tiles', 0), 'completions': completions,
+            'progress': progress, 'captures': captures,
+            'adjustments': [a for a in meta['adjustments'] if a.get('player') == player]}
+
+
+@app.route('/admin/fix', methods=['POST'])
+@limiter.limit("120 per minute")
+def admin_fix():
+    """
+    See and correct one player's state on one board (admin). {boardId, player, action, ...}:
+      view
+      edit_completion    {tile, multiplier, repeats}
+      remove_completion  {tile}
+      set_progress       {tile, item, count}   - completes the tile if that reaches the target
+      undo_capture       {captureId}
+      add_adjustment     {points, reason}      - points may be negative
+      remove_adjustment  {adjustmentId}
+      remove_drop        {dropId}              - a drop an admin added by hand; tiles are not touched
+    """
+    if not USE_MONGODB:
+        return jsonify({'error': 'MongoDB not available'}), 503
+    data, tenant_id, collections, err = _admin_context()
+    if err:
+        return err
+    board_id = data.get('boardId') or MAIN_ID
+    player = (data.get('player') or '').strip()
+    action = data.get('action', 'view')
+    if not player:
+        return jsonify({'error': 'Choose a player'}), 400
+    bingo_data = load_bingo_data(tenant_id, board_id)
+    stored = get_board(collections, board_id)
+    if bingo_data is None or not stored:
+        return jsonify({'error': 'Board not found'}), 404
+    meta = stored['meta']
+    message = ''
+
+    def tile_from_request():
+        index = data.get('tile')
+        if not isinstance(index, int) or not 0 <= index < len(bingo_data['tiles']):
+            raise ValueError('Invalid tile')
+        return index, bingo_data['tiles'][index]
+
+    try:
+        if action == 'view':
+            pass
+        elif action == 'remove_completion':
+            index, tile = tile_from_request()
+            multiboard.remove_from_tile(tile, player)
+            save_bingo_data(bingo_data, tenant_id, board_id)
+            message = f'Removed tile {index + 1}'
+        elif action == 'edit_completion':
+            index, tile = tile_from_request()
+            if player not in (tile.get('completedBy') or []):
+                raise ValueError('That tile is not completed by this player')
+            mult, repeats = float(data.get('multiplier')), int(data.get('repeats'))
+            if not 0 < mult <= 10 or not 0 <= repeats <= 20:
+                raise ValueError('The bonus must be between 0.25 and 10, and repeats between 0 and 20')
+            tile.setdefault('completedMult', {}).pop(player, None)
+            if mult != 1:
+                tile['completedMult'][player] = mult
+            dups = list((tile.get('dupMults') or {}).get(player) or [])
+            dups = dups[:repeats] + [1.0] * max(0, repeats - len(dups))
+            tile.setdefault('dupMults', {}).pop(player, None)
+            if dups:
+                tile['dupMults'][player] = dups
+            save_bingo_data(bingo_data, tenant_id, board_id)
+            message = f'Updated tile {index + 1}'
+        elif action == 'set_progress':
+            index, tile = tile_from_request()
+            item, count = data.get('item'), int(data.get('count'))
+            if count < 0 or item not in [row[0] for row in _progress_rows(tile, player)]:
+                raise ValueError('Invalid progress value')
+            if tile.get('rule'):
+                counts = tile.setdefault('ruleProgress', {}).setdefault(player, {})
+                counts[item] = count
+                done = multiboard.rule_progress(multiboard.normalize_rule(tile['rule']), counts)[2]
+            else:
+                got = tile.setdefault('itemProgress', {}).setdefault(player, [])
+                got[:] = [g for g in got if not _same_item(g, item)] + ([item] if count else [])
+                done = all(any(_same_item(r, g) for g in got) for r in tile['requiredItems'])
+            message = f'Updated progress on tile {index + 1}'
+            if done and player not in (tile.get('completedBy') or []):
+                message += '. It is now complete' + _complete_tile_by_hand(
+                    bingo_data, index, player, datetime.utcnow(), item=item)
+            save_bingo_data(bingo_data, tenant_id, board_id)
+        elif action == 'undo_capture':
+            result = multiboard.undo_capture(bingo_data, player, data.get('captureId'))
+            if result is None:
+                raise ValueError('That banked line cannot be undone')
+            save_bingo_data(bingo_data, tenant_id, board_id)
+            message = 'Line undone and its tiles given back. Now remove any tile that should not be ticked'
+            if result[1]:
+                message += f" (not restored, changed or completed again since: tile {', '.join(str(i + 1) for i in result[1])})"
+        elif action == 'remove_drop':
+            drop_id = data.get('dropId')
+            if not ObjectId.is_valid(drop_id or '') or not collections['history'].delete_one(
+                    {**_manual_drop_query(player), '_id': ObjectId(drop_id)}).deleted_count:
+                raise ValueError('That drop was not found')
+            message = 'Drop removed from the history. If it ticked a tile, remove that above'
+        elif action in ('add_adjustment', 'remove_adjustment'):
+            adjustments = list(meta['adjustments'])
+            if action == 'add_adjustment':
+                points = float(data.get('points'))
+                if not 0 < abs(points) <= 100000:
+                    raise ValueError('Enter the points to add or take away')
+                adjustments.append({'id': secrets.token_hex(6), 'player': player, 'points': round(points, 2),
+                                    'reason': (data.get('reason') or '').strip()[:120],
+                                    'at': datetime.utcnow().isoformat()})
+                message = 'Adjustment added'
+            else:
+                adjustments = [a for a in adjustments if a.get('id') != data.get('adjustmentId')]
+                message = 'Adjustment removed'
+            collections['bingo'].update_one(_board_query(board_id), {'$set': {'adjustments': adjustments}})
+            meta = {**meta, 'adjustments': adjustments}
+        else:
+            return jsonify({'error': f'Unknown action "{action}"'}), 400
+    except (TypeError, ValueError) as e:
+        return jsonify({'error': str(e) if isinstance(e, ValueError) else 'Enter a number'}), 400
+
+    view = _player_view(load_bingo_data(tenant_id, board_id), meta, player)
+    view['drops'] = _manual_drops(collections, player)
+    return jsonify({'success': True, 'message': message, 'view': view})
 
 
 @app.route('/api/tenant/info', methods=['GET'])

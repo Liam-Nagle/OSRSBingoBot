@@ -3888,3 +3888,32 @@
 .ba-mod-list { list-style: none; padding: 0; margin: 6px 0; }
 .ba-mod-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid rgba(184, 134, 11, 0.3); }
 .ba-mod-form { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.bingo-tile.free-tile { background: rgba(255, 204, 51, 0.12); border-style: dashed; opacity: 0.9; }
+
+/* Tile editor and admin forms */
+.te-help { font-size: 12px; color: #6b5a3e; margin: 0 0 12px; }
+select + .te-help, input + .te-help { margin-top: -8px; }
+#tileGroupsBox { margin-bottom: 12px; }
+.te-summary { padding: 10px 12px; margin-bottom: 14px; border: 1px solid #8B6914; border-radius: 6px; background: rgba(255, 255, 255, 0.55); color: #2c1810; font-size: 13px; }
+.te-error { color: #8b1a1a; font-size: 13px; font-weight: bold; }
+.te-box { border: 1px solid rgba(139, 105, 20, 0.6); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: rgba(255, 215, 0, 0.08); }
+.te-box-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-weight: bold; color: #2c1810; }
+.modal-content .te-box textarea { min-height: 64px; margin-bottom: 0; }
+.te-remove { border: 0; background: none; color: #8b1a1a; cursor: pointer; font-size: 15px; }
+.modal-content label.te-check, .ba-form label.te-check { display: flex; align-items: flex-start; gap: 6px; margin: 10px 0; font-weight: normal; cursor: pointer; }
+.te-check small { color: #6b5a3e; }
+.te-details { margin: 10px 0 14px; font-size: 13px; }
+.te-details summary { cursor: pointer; font-weight: bold; color: #7a5410; }
+.te-details p { margin: 8px 0; }
+.ba-section { margin: 18px 0 2px; padding-top: 10px; border-top: 2px solid rgba(139, 105, 20, 0.35); }
+.ba-row { display: flex; gap: 8px; }
+.ba-row .ba-set-bonus { max-width: 130px; }
+.tile-picker { display: grid; gap: 3px; max-width: 420px; margin: 6px 0; }
+.tile-picker button { aspect-ratio: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 2px; border: 1px solid #8B6914; border-radius: 4px; background: rgba(255, 255, 255, 0.5); color: #2c1810; cursor: pointer; }
+.tile-picker button span { font-size: 9px; line-height: 1.1; max-height: 2.2em; overflow: hidden; word-break: break-word; }
+.tile-picker button.picked { background: #cd8b2d; color: #fff; box-shadow: inset 0 0 0 2px #2c1810; }
+.fix-list { list-style: none; padding: 0; margin: 4px 0 10px; }
+.fix-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid rgba(184, 134, 11, 0.3); font-size: 13px; }
+.fix-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.modal-content .fix-controls label { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.modal-content .fix-controls input { width: 70px; padding: 4px 6px; margin: 0; }

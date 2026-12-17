@@ -6,7 +6,7 @@
     <title>Unsociables 2026 Bingo</title>
 
     <!-- External Stylesheet -->
-    <link rel="stylesheet" href="css/style.css?v=2.14">
+    <link rel="stylesheet" href="css/style.css?v=2.15">
 </head>
 <body>
     <div class="container">
@@ -134,16 +134,29 @@
     <div class="modal" id="manualOverrideModal">
         <div class="modal-content" style="max-width: 700px;">
             <button onclick="closeManualOverrideModal()" class="close-btn">✕</button>
-            <h2>✏️ Manual Override & Drop Logging</h2>
-            <p style="color: #666; margin-bottom: 20px;">Manually adjust tiles or log missed drops</p>
+            <h2>✏️ Fix Tiles &amp; Missed Drops</h2>
+            <p style="color: #666; margin-bottom: 20px;"><strong>Something wrong?</strong> Check the player below. <strong>Need to tick a tile by hand, or did the bot miss a drop?</strong> Use the boxes under it.</p>
+
+            <div style="background: rgba(255,255,255,0.3); padding: 20px; border-radius: 8px; margin-bottom: 20px; border: 2px solid #8B6914;">
+                <h3 style="color: #2c1810; margin-bottom: 8px; font-size: 18px;">🔍 Check or fix a player</h3>
+                <p class="te-help">See what a player has on this board, then edit or remove anything that is wrong. You can also undo a banked line or add or take away points.</p>
+                <div class="ba-row">
+                    <input type="text" id="fixPlayerName" list="knownPlayers" placeholder="Player name" onchange="showFixPlayer()">
+                    <button type="button" class="btn-secondary" onclick="showFixPlayer()">Show</button>
+                </div>
+                <datalist id="knownPlayers"></datalist>
+                <p id="fixNote" class="te-help"></p>
+                <div id="fixResult"></div>
+            </div>
 
             <!-- Section 1: Tile Override -->
             <div style="background: rgba(255,255,255,0.3); padding: 20px; border-radius: 8px; margin-bottom: 20px; border: 2px solid #8B6914;">
-                <h3 style="color: #2c1810; margin-bottom: 15px; font-size: 18px;">🎯 Tile Override</h3>
-                <p style="font-size: 12px; color: #666; margin-bottom: 15px;">Add or remove player completion from a tile</p>
+                <h3 style="color: #2c1810; margin-bottom: 15px; font-size: 18px;">🎯 Tick or untick a tile</h3>
+                <p style="font-size: 12px; color: #666; margin-bottom: 15px;">Ticking a tile applies its bonus multipliers, and captures the line if the board uses line capture.</p>
 
                 <label>Tile Number (1-<span id="maxTileNum">25</span>):</label>
-                <input type="number" id="overrideTileNum" placeholder="Enter tile number" min="1" max="25" style="margin-bottom: 15px;">
+                <input type="number" id="overrideTileNum" placeholder="Enter tile number" min="1" max="25" oninput="showOverrideTileName()" style="margin-bottom: 4px;">
+                <p id="overrideTileName" class="te-help"></p>
 
                 <label style="margin-top: 15px;">Player Name:</label>
                 <input type="text" id="overridePlayerName" placeholder="Enter exact player name" style="margin-bottom: 15px;">
@@ -160,16 +173,26 @@
                     </label>
                 </div>
 
+                <details class="te-details">
+                    <summary>Bonus details (only if the drop should have had a boss or item bonus)</summary>
+                    <label>Which item dropped?</label>
+                    <input type="text" id="overrideItem" placeholder="Leave blank to use the tile's items">
+                    <label>Which boss was it from?</label>
+                    <input type="text" id="overrideSource" placeholder="e.g. Zulrah">
+                    <label>When did it drop?</label>
+                    <input type="datetime-local" id="overrideWhen">
+                </details>
+
                 <p id="overrideError" style="color: #8b1a1a; font-size: 13px; margin-top: 5px; display: none;"></p>
                 <p id="overrideSuccess" style="color: #4CAF50; font-size: 13px; margin-top: 5px; display: none;"></p>
 
-                <button class="btn-save" onclick="executeTileOverride()" style="width: 100%; margin-top: 10px;">Execute Tile Override</button>
+                <button class="btn-save" onclick="executeTileOverride()" style="width: 100%; margin-top: 10px;">Apply</button>
             </div>
 
             <!-- Section 2: Manual Drop History -->
             <div style="background: rgba(255,255,255,0.3); padding: 20px; border-radius: 8px; border: 2px solid #8B6914;">
-                <h3 style="color: #2c1810; margin-bottom: 15px; font-size: 18px;">📜 Add Drop to History</h3>
-                <p style="font-size: 12px; color: #666; margin-bottom: 15px;">Log a drop that wasn't caught by the bot (won't affect tiles)</p>
+                <h3 style="color: #2c1810; margin-bottom: 15px; font-size: 18px;">📜 Add a missed drop</h3>
+                <p style="font-size: 12px; color: #666; margin-bottom: 15px;">Records a drop the bot didn't catch. With the box ticked it counts exactly like a normal drop: tiles, progress, repeats, bonuses and lines.</p>
 
                 <label>Player Name:</label>
                 <input type="text" id="manualDropPlayer" placeholder="Enter player name" style="margin-bottom: 15px;">
@@ -177,10 +200,21 @@
                 <label style="margin-top: 15px;">Item Name:</label>
                 <input type="text" id="manualDropItem" placeholder="Enter item name" style="margin-bottom: 15px;">
 
+                <label>How many?</label>
+                <input type="number" id="manualDropQuantity" min="1" value="1">
+                <label>Which boss was it from? (optional, needed for boss bonuses)</label>
+                <input type="text" id="manualDropSource" placeholder="e.g. Zulrah">
+                <label>When did it drop? (blank = now)</label>
+                <input type="datetime-local" id="manualDropWhen">
+                <label class="te-check">
+                    <input type="checkbox" id="manualDropApply" checked>
+                    <span><strong>Count it on the board</strong><br><small>Untick to only add it to the drop history.</small></span>
+                </label>
+
                 <p id="manualDropError" style="color: #8b1a1a; font-size: 13px; margin-top: 5px; display: none;"></p>
                 <p id="manualDropSuccess" style="color: #4CAF50; font-size: 13px; margin-top: 5px; display: none;"></p>
 
-                <button class="btn-save" onclick="executeManualDrop()" style="width: 100%; margin-top: 10px;">Add Drop to History</button>
+                <button class="btn-save" onclick="executeManualDrop()" style="width: 100%; margin-top: 10px;">Add drop</button>
             </div>
         </div>
     </div>
@@ -218,35 +252,44 @@
                 Leave blank to show the first item name as the title
             </p>
 
-            <label>Item Name(s) - One per line:</label>
-            <p style="font-size: 12px; color: #999; margin-bottom: 10px;">
-                <strong>First item</strong> = Used for the tile image<br>
-                <strong>All items</strong> = Can trigger tile completion<br>
-                <em>Example: List "Bandos chestplate" first (for image), then add "Bandos tassets" and "Bandos boots" to make ANY Bandos armor complete this tile.</em>
-            </p>
-            <textarea id="tileItems" placeholder="Bandos chestplate
-Bandos tassets
-Bandos boots
+            <label for="tileType">How is this tile completed?</label>
+            <select id="tileType" onchange="changeTileType()">
+                <option value="any">Any one of these items (normal tile)</option>
+                <option value="all">All of these items (collect the set)</option>
+                <option value="total">A total amount (e.g. 500 bones)</option>
+                <option value="amounts">Set amounts of each item</option>
+                <option value="groups">One item from each group</option>
+                <option value="options">One full option out of several</option>
+            </select>
+            <p id="tileTypeHelp" class="te-help"></p>
 
-OR for single items:
-Dragon warhammer"></textarea>
-
-            <div style="margin: 15px 0; padding: 15px; background: rgba(255,215,0,0.1); border: 2px solid #8B6914; border-radius: 5px;">
-                <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-                    <input type="checkbox" id="requireAllItems" style="width: 20px; height: 20px; cursor: pointer;">
-                    <div>
-                        <strong style="color: #cd8b2d;">🔒 Require ALL items (Multi-Item Requirement)</strong>
-                        <p style="font-size: 11px; color: #666; margin-top: 5px; margin-left: 30px;">
-                            Check this for items like <strong>Abyssal Bludgeon</strong> or <strong>Noxious Halberd</strong> that require collecting multiple pieces.<br>
-                            Players must collect ALL listed items to complete the tile. Progress will be tracked (e.g., "2/3 pieces").
-                        </p>
-                    </div>
-                </label>
+            <div id="tileItemsBox">
+                <label id="tileItemsLabel" for="tileItems">Items (one per line)</label>
+                <textarea id="tileItems" oninput="refreshTileEditor()" placeholder="Bandos chestplate&#10;Bandos tassets&#10;Bandos boots"></textarea>
             </div>
+            <div id="tileGroupsBox" style="display:none;">
+                <div id="tileGroups"></div>
+                <button type="button" class="btn-secondary" id="tileAddBox" onclick="addTileBox()">+ Add another group</button>
+            </div>
+            <div id="tileTargetBox" style="display:none;">
+                <label for="tileRuleTarget">How many in total?</label>
+                <input type="number" id="tileRuleTarget" min="1" placeholder="e.g. 500" oninput="refreshTileEditor()">
+            </div>
+            <p class="te-help">The first item listed is used for the tile picture.</p>
+            <div id="tileSummary" class="te-summary"></div>
 
             <div id="itemPreview" class="item-preview"></div>
             <label>Points:</label>
             <input type="number" id="tileValue" placeholder="10" min="0">
+            <label class="te-check" id="tileRepeatRow">
+                <input type="checkbox" id="tileRepeat">
+                <span><strong>Repeats score points</strong><br><small>Doing it again earns a share of the points. The share is the board's "Duplicate drops" setting (Events &amp; Boards), so it does nothing while that is off.</small></span>
+            </label>
+            <label class="te-check">
+                <input type="checkbox" id="tileFree" onchange="refreshTileEditor()">
+                <span><strong>🆓 Free square</strong><br><small>Already done for everyone when working out lines and sets. Scores no points itself.</small></span>
+            </label>
+            <p id="tileEditError" class="te-error" style="display:none;"></p>
             <div class="modal-buttons">
                 <button class="btn-cancel" onclick="closeModal()">Cancel</button>
                 <button class="btn-save" onclick="saveTile()">Save</button>
@@ -1144,8 +1187,10 @@ Dragon warhammer"></textarea>
 
     <script src="js/recap-card.js?v=1.1"></script>
     <!-- Boards/events state + switcher + admin; before app.js, which calls into it during init -->
-    <script src="js/boards.js?v=1.1"></script>
-    <script src="js/app.js?v=4.1"></script>
+    <script src="js/tile-editor.js?v=1.0"></script>
+    <script src="js/fix-player.js?v=1.1"></script>
+    <script src="js/boards.js?v=1.2"></script>
+    <script src="js/app.js?v=4.2"></script>
     <script src="js/past-bingos.js?v=1.1"></script>
 </body>
 </html>

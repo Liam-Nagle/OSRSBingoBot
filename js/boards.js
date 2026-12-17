@@ -455,6 +455,7 @@ const BoardsUI = (() => {
         };
         body.innerHTML = `
             <h2>🗂️ Events &amp; Boards</h2>
+            ${GUIDE}
             <p class="pb-muted">An event holds boards (a year-long, a 6-month, monthly...). Drops score on every board that is live when they happen. The archive freezes the whole event with all its boards.</p>
             ${message ? `<div class="pb-note">${esc(message)}</div>` : ''}
             ${events.map(ev => `
@@ -558,10 +559,75 @@ const BoardsUI = (() => {
         return teams;
     }
 
+    // Set bonuses and tile bonuses are chosen by clicking tiles, so the forms need the board's tiles.
+    let formBoard = null;       // the board being edited, tiles included
+    let formSets = null;        // [{id, name, bonus, tiles:Set}] - null when the tiles could not be loaded
+    let modTiles = new Set();   // tiles picked for a "tile" bonus multiplier
+
+    async function loadFormBoard(boardId) {
+        const response = await fetch(`${API_URL}/boards/${encodeURIComponent(boardId)}`, { headers: readHeaders() });
+        if (!response.ok) throw new Error('Could not load the board tiles');
+        return response.json();
+    }
+
+    function renderSets() {
+        const host = document.getElementById('baSetList');
+        if (!host || !formSets) return;
+        host.innerHTML = formSets.map((g, i) => `
+            <div class="te-box">
+                <div class="te-box-head"><span>Set ${i + 1}</span>
+                    <button type="button" class="te-remove" title="Remove" onclick="BoardsUI.removeSet(${i})">✕</button></div>
+                <div class="ba-row">
+                    <input class="ba-set-name" placeholder="Set name, e.g. Barrows" maxlength="60" value="${esc(g.name)}">
+                    <input class="ba-set-bonus" type="number" min="0" placeholder="Bonus points" value="${esc(g.bonus)}">
+                </div>
+                <small>Click the tiles in this set:</small>
+                <div id="baSetTiles${i}"></div>
+            </div>`).join('') || '<p class="pb-muted">No sets yet.</p>';
+        formSets.forEach((g, i) => renderTilePicker(document.getElementById(`baSetTiles${i}`), formBoard, g.tiles));
+    }
+
+    function readSetInputs() {
+        const names = document.querySelectorAll('.ba-set-name');
+        const bonuses = document.querySelectorAll('.ba-set-bonus');
+        (formSets || []).forEach((g, i) => {
+            if (names[i]) { g.name = names[i].value.trim(); g.bonus = bonuses[i].value; }
+        });
+    }
+
+    function addSet() {
+        if (!formSets) return;
+        readSetInputs();
+        formSets.push({ name: '', bonus: 25, tiles: new Set() });
+        renderSets();
+    }
+
+    function removeSet(index) {
+        readSetInputs();
+        formSets.splice(index, 1);
+        renderSets();
+    }
+
+    function decayText(values) {
+        return (values || []).map(v => Math.round(v * 100)).join(', ');
+    }
+
+    const GUIDE = `
+        <details class="te-details">
+            <summary>❓ What can boards and tiles do?</summary>
+            <p><strong>Set up a tile:</strong> close this window, pick the board, turn on <em>Edit Mode</em> and click the tile.
+            There you choose how it is completed (any item, a whole set, a total such as 500 bones, amounts of each, one from each group, or one of several options),
+            whether repeats score, and whether it is a free square.</p>
+            <p><strong>Board-wide extras</strong> (on each board's <em>Edit</em> form): duplicate drop points, line capture, set bonuses, bonus multipliers and team scoring.</p>
+            <p><strong>Fixing mistakes:</strong> use the manual override window to tick a tile or add a drop the bot missed.</p>
+        </details>`;
+
     function adminBoardForm(boardId, defaultEventId) {
         const b = boards.find(x => x.meta.board_id === boardId);
         const m = b ? b.meta : { event_id: defaultEventId || MAIN, enabled: true, inCombined: true, weight: 1, teamMode: false, teams: {} };
         const creating = !b;
+        const decay = decayText(m.duplicateDecay);
+        const preset = ['', '50', '50, 25'].includes(decay) ? decay : 'custom';
         formShell(creating ? 'New board' : `Edit board: ${esc(m.name)}`, `
             <label>Board name</label><input id="baName" value="${esc(m.name || '')}" placeholder="e.g. Year-Long, Seasonal, March">
             <label>Label <span class="pb-muted">(optional tag shown next to the name)</span></label><input id="baLabel" value="${esc(m.label || '')}">
@@ -576,17 +642,46 @@ const BoardsUI = (() => {
             <label>Weight in combined standings</label><input type="number" id="baWeight" step="0.05" min="0" value="${m.weight}">
             <label><input type="checkbox" id="baInCombined" ${m.inCombined ? 'checked' : ''}> Counts toward the event's combined leaderboard</label>
             <label><input type="checkbox" id="baEnabled" ${m.enabled ? 'checked' : ''}> Enabled (receives drops)</label>
-            ${m.board_id === MAIN ? '' : `<label><input type="checkbox" id="baDraft" ${m.draft ? 'checked' : ''}> Draft - hidden from everyone but admins, and takes no drops, until you untick this</label>`}
-            <label>Duplicate drops <span class="pb-muted">(share of a tile's points each repeat copy scores, e.g. <code>50, 25</code> = 2nd copy 50%, 3rd 25%, then nothing. Blank = repeats score nothing)</span></label>
-            <input id="baDecay" value="${esc((m.duplicateDecay || []).map(v => Math.round(v * 100)).join(', '))}" placeholder="blank = off">
-            <label><input type="checkbox" id="baTeamMode" ${m.teamMode ? 'checked' : ''} onchange="document.getElementById('baTeamsBox').style.display=this.checked?'':'none'"> Team board (score by team instead of individually)</label>
+            ${m.board_id === MAIN ? '' : `<label class="te-check"><input type="checkbox" id="baDraft" ${m.draft ? 'checked' : ''}><span><strong>Draft</strong><br><small>Only admins can see it and it takes no drops, until you untick this.</small></span></label>`}
+
+            <h4 class="ba-section">Scoring extras <small>(all optional)</small></h4>
+            <label>Duplicate drops</label>
+            <select id="baDecayChoice" onchange="document.getElementById('baDecay').style.display=this.value==='custom'?'':'none'">
+                <option value="" ${preset === '' ? 'selected' : ''}>Off - getting an item again scores nothing</option>
+                <option value="50" ${preset === '50' ? 'selected' : ''}>A 2nd copy scores half the tile's points</option>
+                <option value="50, 25" ${preset === '50, 25' ? 'selected' : ''}>2nd copy scores half, 3rd copy a quarter</option>
+                <option value="custom" ${preset === 'custom' ? 'selected' : ''}>Custom…</option>
+            </select>
+            <input id="baDecay" value="${esc(decay)}" placeholder="% for 2nd, 3rd, 4th copy, e.g. 75, 50, 25" style="${preset === 'custom' ? '' : 'display:none;'}">
+            <label class="te-check"><input type="checkbox" id="baLineReset" ${m.lineReset ? 'checked' : ''}><span><strong>Line capture</strong><br><small>Finishing a line banks its points, then those tiles reset so the line can be won again. Individual boards only.</small></span></label>
+            ${creating ? '' : `
+            <label>Set bonuses</label>
+            <p class="te-help">Extra points for finishing every tile in a group you choose, on top of any line bonuses.</p>
+            <div id="baSetList"><p class="pb-muted">Loading tiles…</p></div>
+            <button type="button" class="btn-secondary" onclick="BoardsUI.addSet()">+ Add a set bonus</button>`}
+
+            <h4 class="ba-section">Teams</h4>
+            <label class="te-check"><input type="checkbox" id="baTeamMode" ${m.teamMode ? 'checked' : ''} onchange="document.getElementById('baTeamsBox').style.display=this.checked?'':'none'"><span><strong>Team board</strong><br><small>Score by team instead of by player.</small></span></label>
             <div id="baTeamsBox" style="${m.teamMode ? '' : 'display:none;'}">
                 <label>Teams <span class="pb-muted">(one per line: <code>Team name: player, player</code>)</span></label>
                 <textarea id="baTeams" rows="5" style="width:100%;">${esc(teamsToText(m.teams))}</textarea>
             </div>
-            ${creating ? '<p class="pb-muted">Save the board first, then edit it to add bonus multipliers.</p>' : '<div id="baModifiers"></div>'}`,
+            ${creating ? '<p class="pb-muted">Save the board first, then edit it to add set bonuses and bonus multipliers.</p>' : '<div id="baModifiers"></div>'}`,
             `BoardsUI.adminSaveBoard('${jsq(boardId || '')}')`);
-        if (!creating) renderModifiers(boardId);
+        formBoard = null;
+        formSets = null;
+        modTiles = new Set();
+        if (creating) return;
+        renderModifiers(boardId);
+        loadFormBoard(boardId).then(full => {
+            formBoard = full;
+            formSets = (m.setBonuses || []).map(g => ({ id: g.id, name: g.name, bonus: g.bonus, tiles: new Set(g.tiles) }));
+            renderSets();
+            modTypeChanged();
+        }).catch(e => {
+            const host = document.getElementById('baSetList');
+            if (host) host.textContent = `${e.message}. Existing set bonuses are left as they are.`;
+        });
     }
 
     // ---- bonus multipliers ("boss of the month", bonus items, double-points tiles) ---------------
@@ -614,6 +709,7 @@ const BoardsUI = (() => {
                 <select id="bmType" onchange="BoardsUI.modTypeChanged()">
                     <option value="boss">Boss (all drops from it)</option><option value="item">Item(s)</option><option value="tile">Tile number(s)</option></select>
                 <input id="bmTargets" placeholder="e.g. Zulrah">
+                <div id="bmTilePicker" style="display:none;"></div>
                 <input id="bmMult" type="number" step="0.25" min="0.25" max="10" value="2" style="width:80px;" title="Multiplier">
                 <input id="bmLabel" placeholder="Label (optional) e.g. Boss of the month" maxlength="60">
                 <label>From <input type="datetime-local" id="bmStart"></label>
@@ -633,8 +729,16 @@ const BoardsUI = (() => {
     }
 
     function modTypeChanged() {
-        const t = document.getElementById('bmType').value;
-        document.getElementById('bmTargets').placeholder = t === 'boss' ? 'e.g. Zulrah' : t === 'item' ? 'e.g. Dragon claws, Abyssal whip' : 'e.g. 3, 7, 12 (as numbered on the board)';
+        const select = document.getElementById('bmType');
+        if (!select) return;
+        const t = select.value;
+        const input = document.getElementById('bmTargets');
+        const picker = document.getElementById('bmTilePicker');
+        const picking = t === 'tile' && !!formBoard;
+        input.style.display = picking ? 'none' : '';
+        picker.style.display = picking ? '' : 'none';
+        if (picking) renderTilePicker(picker, formBoard, modTiles);
+        input.placeholder = t === 'boss' ? 'Boss name, e.g. Zulrah' : t === 'item' ? 'Item names, e.g. Dragon claws, Abyssal whip' : 'Tile numbers, e.g. 3, 7, 12';
     }
 
     // Fill the From/To boxes with a calendar month (0 = this month, 1 = next) in the admin's local time.
@@ -656,7 +760,8 @@ const BoardsUI = (() => {
         const raw = document.getElementById('bmTargets').value.split(',').map(x => x.trim()).filter(Boolean);
         return {
             type,
-            targets: type === 'tile' ? raw.map(n => parseInt(n, 10) - 1).filter(n => !isNaN(n)) : raw,
+            targets: type !== 'tile' ? raw : formBoard ? [...modTiles].sort((a, b) => a - b)
+                : raw.map(n => parseInt(n, 10) - 1).filter(n => !isNaN(n)),
             multiplier: parseFloat(document.getElementById('bmMult').value),
             label: document.getElementById('bmLabel').value.trim(),
             startDate: fromLocalInput(document.getElementById('bmStart').value),
@@ -668,6 +773,7 @@ const BoardsUI = (() => {
         try {
             await adminPost('/admin/modifiers', { boardId, ...payload });
             await loadIndex();
+            modTiles = new Set();
             renderModifiers(boardId, note);
         } catch (e) { modError(e.message); }
     }
@@ -696,9 +802,15 @@ const BoardsUI = (() => {
             enabled: document.getElementById('baEnabled').checked,
             teamMode: document.getElementById('baTeamMode').checked,
             teams: textToTeams(document.getElementById('baTeams').value || ''),
-            duplicateDecay: (document.getElementById('baDecay').value || '').split(',')
+            duplicateDecay: ((choice => choice === 'custom' ? document.getElementById('baDecay').value : choice)(
+                document.getElementById('baDecayChoice').value) || '').split(',')
                 .map(v => parseFloat(v)).filter(v => !isNaN(v) && v > 0).map(v => v / 100),
         };
+        board.lineReset = document.getElementById('baLineReset').checked;
+        if (formSets) {
+            readSetInputs();
+            board.setBonuses = formSets.map(g => ({ id: g.id, name: g.name, bonus: parseFloat(g.bonus), tiles: [...g.tiles] }));
+        }
         const draftBox = document.getElementById('baDraft');
         if (draftBox) board.draft = draftBox.checked;
         if (!creating) delete board.event_id;
@@ -734,7 +846,7 @@ const BoardsUI = (() => {
         hasAnalyticsScope, applyAnalyticsScope, analyticsScopeQuery,
         openAdmin, closeAdmin, adminEventForm, adminSaveEvent, adminDeleteEvent,
         adminBoardForm, adminSaveBoard, adminDeleteBoard,
-        addModifier, deleteModifier, rollTiles, modTypeChanged, fillMonth, readHeaders,
+        addModifier, deleteModifier, rollTiles, addSet, removeSet, modTypeChanged, fillMonth, readHeaders,
         activeModifiers: () => (current() ? (current().meta.modifiers || []) : []),
         get boards() { return boards; }, get events() { return events; },
     };
