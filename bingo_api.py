@@ -905,6 +905,96 @@ def plugin_token_rotate():
     return jsonify({'success': True, 'token': token})
 
 
+def _plugin_default_board(boards, events, now):
+    """The board to show when the plugin doesn't ask for one: the live board that started most recently,
+    else the original board (the same pick the website makes on a first visit)."""
+    live = []
+    for b in boards:
+        meta = b['meta']
+        event = events.get(meta['event_id']) or {}
+        if meta['board_id'] == MAIN_ID or not meta['enabled'] or not event.get('enabled', True):
+            continue
+        start = multiboard.parse_iso_utc(meta.get('startDate') or event.get('startDate'))
+        end = multiboard.parse_iso_utc(meta.get('endDate') or event.get('endDate'))
+        if (start and now < start) or (end and now > end):
+            continue
+        live.append((start or datetime.min, meta['board_id']))
+    return max(live)[1] if live else MAIN_ID
+
+
+@app.route('/plugin/board', methods=['GET'])
+@limiter.limit("60 per minute", key_func=_plugin_rate_key)
+@limiter.limit("120 per minute")
+def plugin_board():
+    """
+    Read-only bingo board for the RuneLite plugin: ?player=<RSN>&board=<id>. Returns the boards the plugin may
+    offer, then one board's tiles with that player's progress, their score and rank, and the latest completions.
+    Draft boards are never included.
+    """
+    if not USE_MONGODB:
+        return jsonify({'success': False, 'error': 'MongoDB not available'}), 503
+    tenant = get_authenticated_tenant_by_plugin_token()
+    if not tenant:
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+    player = _plugin_name(request.args.get('player'))
+    if not player:
+        return jsonify({'success': False, 'error': 'Invalid player'}), 400
+
+    collections = get_tenant_collections(tenant['tenant_id'])
+    hidden = draft_board_ids(collections)
+    events = {e['event_id']: e for e in list_events(collections)}
+    boards = [b for b in list_boards(collections, include_tiles=True) if b['meta']['board_id'] not in hidden]
+    listing = [{'id': b['meta']['board_id'], 'name': b['meta']['name'],
+                'event': (events.get(b['meta']['event_id']) or {}).get('eventName')} for b in boards]
+
+    wanted = request.args.get('board') or _plugin_default_board(boards, events, datetime.utcnow())
+    board = next((b for b in boards if b['meta']['board_id'] == wanted), None)
+    if not board:
+        return jsonify({'success': False, 'error': 'Board not found'}), 404
+    meta = board['meta']
+    size = board.get('boardSize', 5)
+
+    lower = player.lower()
+    tiles, recent = [], []
+    for index, tile in enumerate(board.get('tiles', [])):
+        mine = next((n for n in tile.get('completedBy') or [] if n.lower() == lower), None)
+        entry = {
+            'index': index,
+            'name': _tile_name(tile),
+            'items': tile.get('items') or [],
+            'value': tile.get('value', 0),
+            'free': bool(tile.get('free')),
+            'done': mine is not None,
+            'multiplier': (tile.get('completedMult') or {}).get(mine, 1) if mine else 1,
+            'progress': [] if mine else [{'item': i, 'count': c, 'need': n}
+                                         for i, c, n in _progress_rows(tile, player)],
+        }
+        tiles.append(entry)
+        for who, when in (tile.get('completedAt') or {}).items():
+            recent.append({'player': who, 'tile': index, 'name': entry['name'], 'at': _iso(when)})
+    recent.sort(key=lambda r: str(r['at'] or ''), reverse=True)
+
+    scores = multiboard.board_scores(board, meta)
+    holder = player
+    if meta['teamMode']:
+        holder = next((t for t, members in (meta['teams'] or {}).items()
+                       if any(m.lower() == lower for m in members)), None)
+    me = next((v for k, v in scores.items() if holder and k.lower() == holder.lower()), None)
+    ranked = sorted(scores.values(), key=lambda v: -v.get('points', 0))
+    rank = (1 + sum(1 for v in ranked if v.get('points', 0) > me.get('points', 0))) if me else None
+
+    return jsonify({
+        'success': True,
+        'boards': listing,
+        'board': {'id': meta['board_id'], 'name': meta['name'], 'size': size, 'teamMode': meta['teamMode'],
+                  'tiles': tiles},
+        'you': {'player': player, 'points': me.get('points', 0) if me else 0,
+                'tiles': me.get('tiles', 0) if me else 0, 'lines': me.get('lines', 0) if me else 0,
+                'rank': rank, 'of': len(scores)},
+        'recent': recent[:10],
+    })
+
+
 @app.route('/plugin/collection-log', methods=['POST'])
 @limiter.limit("120 per minute", key_func=_plugin_rate_key)
 @limiter.limit("200 per minute")

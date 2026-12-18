@@ -389,6 +389,104 @@ class FixPlayerTests(ApiTestCase):
         self.assertEqual([c['tile'] for c in view['completions']], [0])
 
 
+class BoardSizeTests(ApiTestCase):
+    """Grids other than 5x5 score, bank lines and show up in the recap the same way."""
+
+    def make(self, size, **extra):
+        r = self.admin('/admin/boards', board={'name': f'{size}x{size}', 'event_id': 'main', 'boardSize': size, **extra})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        board_id = r.get_json()['board']['board_id']
+        board = self.client.get(f'/bingo?board={board_id}').get_json()
+        self.assertEqual(len(board['tiles']), size * size)
+        self.assertEqual(len(board['lineBonuses']['rows']), size)
+        for i in range(size):                                   # top row = items r0, r1, ...
+            board['tiles'][i] = {**tile(f'Row item {i}'), 'value': 10}
+        board['boardId'] = board_id
+        self.assertEqual(self.admin('/update', **board).status_code, 200)
+        return board_id
+
+    def test_top_row_line_bonus_at_every_size(self):
+        for size in (3, 4, 6, 7):
+            with self.subTest(size=size):
+                self.setUp()
+                board_id = self.make(size)
+                for i in range(size):
+                    self.drop('alice', f'Row item {i}')
+                rows = self.client.get(f'/leaderboard?scope=board:{board_id}').get_json()['rows']
+                alice = next(r for r in rows if r['name'] == 'alice')
+                self.assertEqual(alice['tiles'], size)
+                self.assertEqual(alice['lines'], 1)
+                self.assertEqual(alice['line_bonus'], 50)
+                self.assertEqual(alice['points'], size * 10 + 50)
+
+    def test_line_capture_and_recap_on_a_3x3(self):
+        board_id = self.make(3, lineReset=True)
+        for i in range(3):
+            self.drop('alice', f'Row item {i}')
+        board = self.client.get(f'/bingo?board={board_id}').get_json()
+        self.assertTrue(all(not t['completedBy'] for t in board['tiles'][:3]))   # banked and cleared
+        doc = self.col['bingo'].find_one({'type': 'board', 'board_id': board_id})
+        recap = bingo_api.compute_event_recap(self.col, '2026-01-01T00:00:00Z', '2099-12-31T23:59:59Z', doc)
+        self.assertEqual(recap['alice']['tiles_completed'], 3)
+        self.assertEqual(recap['alice']['line_bonus'], 50)
+
+
+class PluginBoardTests(ApiTestCase):
+    """GET /plugin/board - the read-only view the RuneLite plugin shows in game."""
+    TOKEN = 'plugin-token-for-tests'
+
+    def setUp(self):
+        super().setUp()
+        bingo_api.tenants_collection.update_one(
+            {'tenant_id': bingo_api.DEFAULT_TENANT_ID},
+            {'$set': {'plugin_token_hash': bingo_api._hash_plugin_token(self.TOKEN)}})
+
+    def get(self, query='player=alice', token=None):
+        return self.client.get(f'/plugin/board?{query}', headers={'X-Plugin-Token': token or self.TOKEN})
+
+    def test_needs_the_plugin_token_and_a_valid_player(self):
+        self.assertEqual(self.client.get('/plugin/board?player=alice').status_code, 401)
+        self.assertEqual(self.get(token='wrong').status_code, 401)
+        self.assertEqual(self.get('player=').status_code, 400)
+        self.assertEqual(self.get('player=alice&board=nope').status_code, 404)
+
+    def test_shows_tiles_progress_score_and_recent_completions(self):
+        board = self.client.get('/bingo').get_json()
+        board['tiles'][2] = {**tile(None), 'items': ['Bones', 'Coal'], 'rule': {'mode': 'SUM', 'target': 3,
+                                                                              'items': ['Bones', 'Coal']}}
+        self.admin('/update', **board)
+        self.drop('alice', 'Dragon claws')
+        self.drop('alice', 'Bones')
+        self.drop('bob', 'Abyssal whip')
+        body = self.get().get_json()
+        self.assertTrue(body['success'])
+        self.assertEqual(body['board']['id'], 'main')
+        self.assertEqual(body['board']['size'], 2)
+        tiles = body['board']['tiles']
+        self.assertTrue(tiles[0]['done'])
+        self.assertFalse(tiles[1]['done'])                                  # bob's, not alice's
+        self.assertEqual(tiles[2]['progress'], [{'item': 'Bones', 'count': 1, 'need': 3},
+                                                {'item': 'Coal', 'count': 0, 'need': 3}])
+        self.assertEqual(body['you']['player'], 'alice')
+        self.assertEqual(body['you']['points'], 10)
+        self.assertEqual((body['you']['rank'], body['you']['of']), (1, 2))
+        self.assertEqual({r['player'] for r in body['recent']}, {'alice', 'bob'})
+        self.assertEqual(body['boards'][0]['id'], 'main')
+
+    def test_unknown_player_is_unranked_and_drafts_stay_hidden(self):
+        draft = self.add_board('Next year', items=['Dragon claws'], draft=True)
+        body = self.get('player=nobody').get_json()
+        self.assertEqual(body['you']['points'], 0)
+        self.assertIsNone(body['you']['rank'])
+        self.assertNotIn(draft, [b['id'] for b in body['boards']])
+        self.assertEqual(self.get(f'player=alice&board={draft}').status_code, 404)
+
+    def test_defaults_to_the_live_board_and_honours_board_param(self):
+        live = self.add_board('Season', items=['Dragon claws'])
+        self.assertEqual(self.get().get_json()['board']['id'], live)
+        self.assertEqual(self.get('player=alice&board=main').get_json()['board']['id'], 'main')
+
+
 class RecapAfterFixesTests(ApiTestCase):
     """The Year in Review follows captures, undo, removals and adjustments."""
 
