@@ -638,7 +638,10 @@ const BoardsUI = (() => {
             ${creating ? `
             <label>Start from</label>
             <select id="baCopy"><option value="">A blank board</option>${boards.map(x => `<option value="${esc(x.meta.board_id)}">Copy tiles from: ${esc(x.meta.name)}</option>`).join('')}</select>
-            <label>Board size <span class="pb-muted">(blank boards only)</span></label><input type="number" id="baSize" min="2" max="12" value="5">` : ''}
+            <label>Board size <span class="pb-muted">(blank boards only)</span></label><input type="number" id="baSize" min="2" max="12" value="5">` : `
+            <label>Board size <span class="pb-muted">(tiles per side - tiles keep their row and column)</span></label>
+            <input type="number" id="baSize" min="2" max="12" value="${b.boardSize || 5}">
+            <small class="pb-muted">Can only be changed until someone has completed a tile on the board.</small>`}
             <label>Weight in combined standings</label><input type="number" id="baWeight" step="0.05" min="0" value="${m.weight}">
             <label><input type="checkbox" id="baInCombined" ${m.inCombined ? 'checked' : ''}> Counts toward the event's combined leaderboard</label>
             <label><input type="checkbox" id="baEnabled" ${m.enabled ? 'checked' : ''}> Enabled (receives drops)</label>
@@ -814,9 +817,20 @@ const BoardsUI = (() => {
         const draftBox = document.getElementById('baDraft');
         if (draftBox) board.draft = draftBox.checked;
         if (!creating) delete board.event_id;
-        if (creating) board.boardSize = parseInt(document.getElementById('baSize').value, 10) || 5;
+        const newSize = parseInt(document.getElementById('baSize').value, 10) || 5;
+        const existingBoard = boards.find(x => x.meta.board_id === boardId);
+        const oldSize = existingBoard ? (existingBoard.boardSize || 5) : null;
+        let allowShrink = false;
+        if (creating) board.boardSize = newSize;
+        else if (newSize !== oldSize) {
+            board.boardSize = newSize;
+            if (newSize < oldSize) {
+                if (!confirm(`Make "${board.name}" ${newSize}x${newSize}? Tiles outside the smaller grid are removed.`)) return;
+                allowShrink = true;
+            }
+        }
         try {
-            const result = await adminPost('/admin/boards', { board, copyFrom: creating ? (document.getElementById('baCopy').value || undefined) : undefined });
+            const result = await adminPost('/admin/boards', { board, allowShrink, copyFrom: creating ? (document.getElementById('baCopy').value || undefined) : undefined });
             await adminRender(creating ? 'Board created. Switch to it above, then use Edit Mode to fill in its tiles.' : 'Board saved.');
             if (creating && result.board) await switchBoard(result.board.board_id);
             else if (boardId === currentId) await refreshFromAPI(true);
