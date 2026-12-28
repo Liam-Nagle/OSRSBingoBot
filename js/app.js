@@ -518,6 +518,7 @@
             if (confirm('Logout from admin panel?')) {
                 isAdmin = false;
                 editMode = false;
+                toggleSwapMode(false);
                 sessionStorage.removeItem('isAdmin');
                 sessionStorage.removeItem('adminPassword');
                 hideAdminControls();
@@ -922,6 +923,7 @@
         // Switching boards: forget the previous board's rank order / "since last visit" baseline so nothing
         // animates or compares across two different boards.
         function resetBoardView() {
+            toggleSwapMode(false);
             previousPlayerRankOrder = null;
             if (currentBoardId() !== 'main') visitBaselineScores = null;
         }
@@ -1050,10 +1052,24 @@
                 const until = m.endDate ? ` until ${fmt(m.endDate)}` : '';
                 return `<span class="mod-chip">×${m.multiplier} ${m.label ? `${escapeHtml(m.label)}: ` : ''}${escapeHtml(what)}${until}</span>`;
             });
-            const decay = (bingoData.duplicateDecay || []).map(v => Math.round(v * 100) + '%').join(' → ');
+            const decay = describeDecay(bingoData.duplicateDecay || []);
             const draft = bingoData.draft ? '<span class="mod-chip mod-draft">📝 Draft - only admins can see this board</span>' : '';
-            banner.innerHTML = draft + parts.join('') + (decay ? `<span class="mod-chip">Duplicate drops score ${decay}</span>` : '');
+            banner.innerHTML = draft + parts.join('') + (decay ? `<span class="mod-chip" title="Getting an item you already have again still earns a share of the tile's points">🔁 Repeat drops: ${decay}</span>` : '');
             banner.style.display = banner.innerHTML ? '' : 'none';
+        }
+
+        // "2nd 75% · 3rd 50% · 4th 25% · 5th–11th 10% · then nothing" - runs of the same share are joined up.
+        function describeDecay(decay) {
+            const nth = n => `${n}${['th', 'st', 'nd', 'rd'][(n % 100 >= 11 && n % 100 <= 13) ? 0 : Math.min(n % 10, 4) % 4]}`;
+            const groups = [];
+            decay.forEach((share, i) => {
+                const copy = i + 2;   // the first copy is the normal completion, so the list starts at the 2nd
+                const last = groups[groups.length - 1];
+                if (last && last.share === share) last.to = copy; else groups.push({ share, from: copy, to: copy });
+            });
+            if (!groups.length) return '';
+            const parts = groups.map(g => `${g.from === g.to ? nth(g.from) : `${nth(g.from)}\u2013${nth(g.to)}`} ${Math.round(g.share * 100)}%`);
+            return `${parts.join(' · ')} · then nothing`;
         }
 
         function renderBoard() {
@@ -1209,8 +1225,60 @@
             return true;
         }
 
+        let swapMode = false;
+        let swapFirst = null;
+
+        function updateSwapButton() {
+            const btn = document.getElementById('swapBtn');
+            if (!btn) return;
+            btn.style.display = editMode && isAdmin ? '' : 'none';
+            btn.classList.toggle('swap-active', swapMode);
+            btn.querySelector('.nav-label').textContent = !swapMode ? 'Swap Tiles'
+                : swapFirst === null ? 'Click the first tile…' : 'Now click the tile to swap with…';
+        }
+
+        function toggleSwapMode(on = !swapMode) {
+            swapMode = on && editMode && isAdmin;
+            swapFirst = null;
+            document.querySelectorAll('.bingo-tile.swap-first').forEach(el => el.classList.remove('swap-first'));
+            updateSwapButton();
+        }
+
+        async function swapClick(index) {
+            const tileEls = document.getElementById('bingoBoard').children;
+            if (swapFirst === null) {
+                swapFirst = index;
+                tileEls[index].classList.add('swap-first');
+                updateSwapButton();
+                return;
+            }
+            if (index === swapFirst) { toggleSwapMode(true); return; }   // clicked the same tile: start again
+            const a = swapFirst, b = index;
+            const played = bingoData.tiles.some(t => (t.completedBy || []).length);
+            if (played && !confirm(`Swap tile ${a + 1} and tile ${b + 1}? Players' completions move with their tiles, so lines will be counted again from the new layout.`)) {
+                toggleSwapMode(true);
+                return;
+            }
+            const password = sessionStorage.getItem('adminPassword');
+            try {
+                const response = await fetch(`${API_URL}/admin/swap-tiles`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ password, boardId: currentBoardId(), a, b })
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) alert(`⚠️ Tiles were NOT swapped: ${result.error || 'server error ' + response.status}`);
+            } catch (err) {
+                alert(`⚠️ Tiles were NOT swapped: could not reach the server (${err.message}).`);
+            }
+            await refreshFromAPI(true);
+            toggleSwapMode(true);   // stay in swap mode so several moves can be made in a row
+        }
+
         function handleTileClick(index) {
-            if (editMode && isAdmin) {
+            if (swapMode && editMode && isAdmin) {
+                swapClick(index);
+            } else if (editMode && isAdmin) {
                 openEditModal(index);
             } else {
                 // Use the new modal instead of alert()
@@ -1228,6 +1296,8 @@
             btn.querySelector('.nav-icon').textContent = editMode ? '✓' : '📝';
             btn.querySelector('.nav-label').textContent = editMode ? 'Edit Mode ON' : 'Edit Mode';
             btn.style.background = editMode ? 'linear-gradient(135deg, #FF8C00 0%, #FF7000 100%)' : 'linear-gradient(135deg, #cd8b2d 0%, #a67318 100%)';
+            if (!editMode) swapMode = false;
+            toggleSwapMode(swapMode);
         }
 
         function openEditModal(index) {
@@ -6999,6 +7069,22 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.18.4",
+                date: "2026-12-28",
+                title: "Swap tiles around",
+                changes: [
+                    { type: "feature", text: "Admins can swap two tiles on a board: turn on Edit Mode, press Swap Tiles, then click the two tiles. Completions, set bonuses and tile bonuses move with them, so a finished board can be rearranged without rebuilding it." }
+                ]
+            },
+            {
+                version: "v2.18.3",
+                date: "2026-12-28",
+                title: "Clearer repeat-drop scoring",
+                changes: [
+                    { type: "improvement", text: "The repeat-drop banner on a board is easier to read: runs of the same share are joined up, for example \"2nd 75% \u00b7 3rd 50% \u00b7 4th 25% \u00b7 5th\u201311th 10% \u00b7 then nothing\"." }
+                ]
+            },
             {
                 version: "v2.18.2",
                 date: "2026-12-28",

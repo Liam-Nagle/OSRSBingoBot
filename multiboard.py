@@ -511,6 +511,31 @@ def _add_captures(scores, board):
 # Scoring
 # ----------------------------------------------------------------------------------------------------
 
+def swap_tiles(board, a, b):
+    """
+    Swap tiles a and b (0-based) in place, taking everything that points at a tile number with them: set bonuses,
+    tile bonus multipliers, and banked-line records (so Undo still puts the right tiles back).
+    """
+    tiles = board['tiles']
+    tiles[a], tiles[b] = tiles[b], tiles[a]
+    swap = {a: b, b: a}
+
+    def move(index):
+        return swap.get(int(index), int(index))
+
+    for group in board.get('setBonuses') or []:
+        group['tiles'] = sorted({move(t) for t in group.get('tiles') or []})
+    for mod in board.get('modifiers') or []:
+        if mod.get('type') == 'tile':
+            mod['targets'] = sorted({move(t) for t in mod.get('targets') or []})
+    for records in (board.get('captures') or {}).values():
+        for record in records:
+            if 'tileIdx' in record:
+                record['tileIdx'] = [move(i) for i in record['tileIdx']]
+            if 'removed' in record:
+                record['removed'] = {str(move(k)): v for k, v in record['removed'].items()}
+
+
 def board_has_activity(board):
     """True once anyone has progress on the board (completions, partial progress, banked lines, adjustments)."""
     if board.get('captures') or board.get('adjustments') or board.get('completions'):

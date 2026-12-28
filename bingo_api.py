@@ -3195,6 +3195,32 @@ def update_board():
     return jsonify({'success': True})
 
 
+@app.route('/admin/swap-tiles', methods=['POST'])
+@limiter.limit("60 per minute")
+def swap_two_tiles():
+    """Swap two tiles on a board (admin): {boardId, a, b} with 0-based tile numbers."""
+    if not USE_MONGODB:
+        return jsonify({'error': 'MongoDB not available'}), 503
+    data, tenant_id, collections, err = _admin_context()
+    if err:
+        return err
+    query = _board_query(data.get('boardId'))
+    board = collections['bingo'].find_one(query)
+    if not board:
+        return jsonify({'error': 'Board not found'}), 404
+    try:
+        a, b = int(data.get('a')), int(data.get('b'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Pick two tiles'}), 400
+    count = len(board.get('tiles', []))
+    if a == b or not (0 <= a < count and 0 <= b < count):
+        return jsonify({'error': 'Pick two different tiles on the board'}), 400
+    multiboard.swap_tiles(board, a, b)
+    changes = {key: board[key] for key in ('tiles', 'setBonuses', 'modifiers', 'captures') if key in board}
+    collections['bingo'].update_one(query, {'$set': changes})
+    return jsonify({'success': True})
+
+
 @app.route('/shuffle-board', methods=['POST'])
 @limiter.limit("20 per minute")
 def shuffle_board():
