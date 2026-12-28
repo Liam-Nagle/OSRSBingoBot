@@ -6992,6 +6992,14 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.18.1",
+                date: "2026-12-28",
+                title: "Change a board's size",
+                changes: [
+                    { type: "improvement", text: "A board's size can now be changed after it is made (for example 4x4 to 5x5) from its Edit form in Events & Boards. Tiles stay in the same row and column, and set bonuses and tile bonuses move with them. It only works until someone has completed a tile on that board." }
+                ]
+            },
+            {
                 version: "v2.18.0",
                 date: "2026-12-17",
                 title: "New tile types",

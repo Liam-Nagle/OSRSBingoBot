@@ -3623,6 +3623,32 @@ def admin_save_event():
         return jsonify({'error': str(e)}), 500
 
 
+def _resize_fields(collections, board_id, incoming, data):
+    """
+    Fields to $set when an admin changes an existing board's grid size, {} when the size is unchanged, or an
+    (error response, status) tuple. Only boards nobody has played on can be resized, and cutting tiles that are
+    already designed needs data['allowShrink'].
+    """
+    if incoming.get('boardSize') in (None, ''):
+        return {}
+    try:
+        size = int(incoming['boardSize'])
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Board size must be a number'}), 400
+    if size < 2 or size > 12:
+        return jsonify({'error': 'Board size must be between 2 and 12'}), 400
+    doc = collections['bingo'].find_one(_board_query(board_id)) or {}
+    if size == doc.get('boardSize', 5):
+        return {}
+    if multiboard.board_has_activity(doc):
+        return jsonify({'error': 'This board already has completions, so its size can no longer change. '
+                                 'Make a new board at the size you want and copy its tiles instead.'}), 400
+    resized = multiboard.resize_board(doc, size)
+    if resized.pop('lost') and not data.get('allowShrink'):
+        return jsonify({'error': 'Making the board smaller would remove tiles you have already set up.'}), 400
+    return resized
+
+
 @app.route('/admin/boards', methods=['POST'])
 @limiter.limit("60 per minute")
 def admin_save_board():
@@ -3721,7 +3747,10 @@ def admin_save_board():
         if board_id == MAIN_ID:
             if not current:
                 return jsonify({'error': 'Main board does not exist yet'}), 404
-            collections['bingo'].update_one({'type': 'current_board'}, {'$set': meta_fields})
+            resize = _resize_fields(collections, MAIN_ID, incoming, data)
+            if isinstance(resize, tuple):
+                return resize
+            collections['bingo'].update_one({'type': 'current_board'}, {'$set': {**meta_fields, **resize}})
             return jsonify({'success': True, 'board': get_board(collections, MAIN_ID)['meta']})
 
         if creating:
@@ -3755,7 +3784,10 @@ def admin_save_board():
             doc['board_id'] = board_id
             collections['bingo'].insert_one(doc)
         else:
-            collections['bingo'].update_one({'type': 'board', 'board_id': board_id}, {'$set': meta_fields})
+            resize = _resize_fields(collections, board_id, incoming, data)
+            if isinstance(resize, tuple):
+                return resize
+            collections['bingo'].update_one({'type': 'board', 'board_id': board_id}, {'$set': {**meta_fields, **resize}})
 
         return jsonify({'success': True, 'board': get_board(collections, board_id)['meta']})
     except Exception as e:

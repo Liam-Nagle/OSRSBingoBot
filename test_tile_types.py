@@ -487,6 +487,75 @@ class PluginBoardTests(ApiTestCase):
         self.assertEqual(self.get('player=alice&board=main').get_json()['board']['id'], 'main')
 
 
+class ResizeBoardTests(ApiTestCase):
+    """An admin can change a board's grid size until someone has played on it."""
+
+    def make(self, size=4, **extra):
+        r = self.admin('/admin/boards', board={'name': 'Draft', 'event_id': 'main', 'boardSize': size,
+                                               'draft': True, **extra})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        board_id = r.get_json()['board']['board_id']
+        doc = self.col['bingo'].find_one({'type': 'board', 'board_id': board_id})
+        doc['tiles'][0]['items'] = ['Dragon claws']          # row 0, col 0
+        doc['tiles'][5]['items'] = ['Abyssal whip']          # row 1, col 1
+        doc['tiles'][15]['items'] = ['Bones']                # row 3, col 3 (the corner)
+        self.col['bingo'].replace_one({'_id': doc['_id']}, doc)
+        return board_id
+
+    def resize(self, board_id, size, **extra):
+        return self.admin('/admin/boards', board={'board_id': board_id, 'boardSize': size}, **extra)
+
+    def doc(self, board_id):
+        return self.col['bingo'].find_one({'type': 'board', 'board_id': board_id})
+
+    def test_grow_keeps_tiles_in_place_and_adds_blank_ones(self):
+        board_id = self.make()
+        r = self.resize(board_id, 5)
+        self.assertEqual(r.status_code, 200, r.get_json())
+        doc = self.doc(board_id)
+        self.assertEqual((doc['boardSize'], len(doc['tiles'])), (5, 25))
+        self.assertEqual(doc['tiles'][0]['items'], ['Dragon claws'])
+        self.assertEqual(doc['tiles'][6]['items'], ['Abyssal whip'])         # row 1, col 1
+        self.assertEqual(doc['tiles'][18]['items'], ['Bones'])               # row 3, col 3
+        self.assertEqual(doc['tiles'][24]['items'], [])
+        self.assertEqual(len(doc['lineBonuses']['rows']), 5)
+        self.assertEqual(len(doc['lineBonuses']['cols']), 5)
+
+    def test_set_bonuses_and_tile_bonuses_follow_their_tiles(self):
+        board_id = self.make(setBonuses=[{'name': 'Pair', 'bonus': 25, 'tiles': [5, 15]}])
+        self.admin('/admin/modifiers', boardId=board_id, action='save',
+                   modifier={'type': 'tile', 'targets': [15], 'multiplier': 2, 'label': 'x2'})
+        self.assertEqual(self.resize(board_id, 5).status_code, 200)
+        doc = self.doc(board_id)
+        self.assertEqual(doc['setBonuses'][0]['tiles'], [6, 18])
+        tile_mods = [m for m in doc['modifiers'] if m['type'] == 'tile']
+        self.assertEqual(tile_mods[0]['targets'], [18])
+
+    def test_shrinking_needs_confirmation_when_it_removes_set_up_tiles(self):
+        board_id = self.make()
+        self.assertEqual(self.resize(board_id, 3).status_code, 400)          # the corner tile would be cut
+        self.assertEqual(self.doc(board_id)['boardSize'], 4)
+        self.assertEqual(self.resize(board_id, 3, allowShrink=True).status_code, 200)
+        doc = self.doc(board_id)
+        self.assertEqual((doc['boardSize'], len(doc['tiles'])), (3, 9))
+        self.assertEqual(doc['tiles'][4]['items'], ['Abyssal whip'])         # row 1, col 1 -> index 4
+
+    def test_cannot_resize_once_a_tile_has_been_completed(self):
+        board = self.client.get('/bingo').get_json()
+        self.drop('alice', 'Dragon claws')
+        res = self.resize('main', 3)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('completions', res.get_json()['error'])
+        self.assertEqual(self.client.get('/bingo').get_json()['boardSize'], board['boardSize'])
+
+    def test_rejects_silly_sizes_and_ignores_an_unchanged_size(self):
+        board_id = self.make()
+        self.assertEqual(self.resize(board_id, 1).status_code, 400)
+        self.assertEqual(self.resize(board_id, 13).status_code, 400)
+        self.assertEqual(self.resize(board_id, 4).status_code, 200)
+        self.assertEqual(self.doc(board_id)['tiles'][15]['items'], ['Bones'])
+
+
 class RecapAfterFixesTests(ApiTestCase):
     """The Year in Review follows captures, undo, removals and adjustments."""
 

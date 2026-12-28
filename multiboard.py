@@ -511,6 +511,69 @@ def _add_captures(scores, board):
 # Scoring
 # ----------------------------------------------------------------------------------------------------
 
+def board_has_activity(board):
+    """True once anyone has progress on the board (completions, partial progress, banked lines, adjustments)."""
+    if board.get('captures') or board.get('adjustments') or board.get('completions'):
+        return True
+    return any(t.get('completedBy') or t.get('ruleProgress') or t.get('itemProgress') or t.get('completedAt')
+               for t in board.get('tiles', []))
+
+
+def resize_board(board, new_size):
+    """
+    The board's size-dependent fields for a new grid size, keeping every tile in the same row and column:
+    {tiles, boardSize, lineBonuses, setBonuses, modifiers}. Tiles that no longer fit are dropped (the caller
+    reports them via `lost`), new cells are blank, and tile numbers used by set bonuses and tile bonuses are
+    moved to where their tile now sits (or removed if it was cut).
+    """
+    old_size = board.get('boardSize', 5)
+    old_tiles = board.get('tiles', [])
+
+    def blank():
+        return {'items': [], 'value': 10, 'completedBy': [], 'completedAt': {}, 'displayTitle': ''}
+
+    def new_index(old):
+        row, col = divmod(old, old_size)
+        return row * new_size + col if row < new_size and col < new_size else None
+
+    tiles = [blank() for _ in range(new_size * new_size)]
+    lost = []
+    for index, tile in enumerate(old_tiles):
+        target = new_index(index)
+        if target is None:
+            if tile.get('items') or tile.get('displayTitle') or tile.get('rule') or tile.get('free'):
+                lost.append(index)
+        else:
+            tiles[target] = tile
+
+    def fit(values, count, default):
+        values = list(values or [])
+        pad = values[-1] if values else default
+        return (values + [pad] * count)[:count]
+
+    old_bonus = board.get('lineBonuses') or {}
+    bonuses = {'rows': fit(old_bonus.get('rows'), new_size, 50), 'cols': fit(old_bonus.get('cols'), new_size, 50),
+               'diags': list(old_bonus.get('diags') or [100, 100])}
+
+    sets = []
+    for group in board.get('setBonuses') or []:
+        moved = sorted({new_index(int(t)) for t in group.get('tiles') or []} - {None})
+        if moved:
+            sets.append({**group, 'tiles': moved})
+
+    modifiers = []
+    for mod in board.get('modifiers') or []:
+        if mod.get('type') == 'tile':
+            moved = sorted({new_index(int(t)) for t in mod.get('targets') or []} - {None})
+            if not moved:
+                continue
+            mod = {**mod, 'targets': moved}
+        modifiers.append(mod)
+
+    return {'tiles': tiles, 'boardSize': new_size, 'lineBonuses': bonuses, 'setBonuses': sets,
+            'modifiers': modifiers, 'lost': lost}
+
+
 def _lines(board_size):
     """Every line as (kind, index, [tile indexes])."""
     out = []
