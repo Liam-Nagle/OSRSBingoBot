@@ -537,6 +537,11 @@
             // Clear tile override section
             document.getElementById('overrideTileNum').value = '';
             document.getElementById('overridePlayerName').value = '';
+            ['overrideItem', 'overrideSource', 'overrideWhen', 'manualDropSource', 'manualDropWhen']
+                .forEach(id => { document.getElementById(id).value = ''; });
+            document.getElementById('manualDropQuantity').value = 1;
+            document.getElementById('manualDropApply').checked = true;
+            document.getElementById('overrideTileName').textContent = '';
             document.querySelector('input[name="overrideAction"][value="add"]').checked = true;
             document.getElementById('overrideError').style.display = 'none';
             document.getElementById('overrideSuccess').style.display = 'none';
@@ -547,12 +552,26 @@
             document.getElementById('manualDropError').style.display = 'none';
             document.getElementById('manualDropSuccess').style.display = 'none';
 
+            resetFixPlayer();
             document.getElementById('manualOverrideModal').classList.add('active');
         }
 
         function closeManualOverrideModal() {
             document.getElementById('manualOverrideModal').classList.remove('active');
         }
+
+        // Names the tile under the number box, so the admin can see they picked the right one.
+        function showOverrideTileName() {
+            const tile = bingoData.tiles[parseInt(document.getElementById('overrideTileNum').value) - 1];
+            document.getElementById('overrideTileName').textContent = tile
+                ? `→ ${tile.displayTitle || (tile.items || [])[0] || 'empty tile'}` : '';
+        }
+
+        // datetime-local value (the admin's own time) -> ISO, or undefined when blank
+        const localWhen = id => {
+            const value = document.getElementById(id).value;
+            return value ? new Date(value).toISOString() : undefined;
+        };
 
         async function executeTileOverride() {
             const tileNum = parseInt(document.getElementById('overrideTileNum').value);
@@ -594,7 +613,10 @@
                         tileIndex: tileNum - 1,
                         playerName: playerName,
                         action: action,
-                        boardId: currentBoardId()
+                        boardId: currentBoardId(),
+                        item: document.getElementById('overrideItem').value.trim() || undefined,
+                        source: document.getElementById('overrideSource').value.trim() || undefined,
+                        timestamp: localWhen('overrideWhen')
                     })
                 });
 
@@ -661,7 +683,11 @@
                     body: JSON.stringify({
                         password: password,
                         playerName: playerName,
-                        itemName: itemName
+                        itemName: itemName,
+                        quantity: parseInt(document.getElementById('manualDropQuantity').value) || 1,
+                        source: document.getElementById('manualDropSource').value.trim() || undefined,
+                        timestamp: localWhen('manualDropWhen'),
+                        applyToBoard: document.getElementById('manualDropApply').checked
                     })
                 });
 
@@ -671,12 +697,14 @@
                     successEl.textContent = `✅ ${result.message}`;
                     successEl.style.display = 'block';
 
+                    await refreshFromAPI();
+
                     // Clear inputs after success
                     setTimeout(() => {
                         document.getElementById('manualDropPlayer').value = '';
                         document.getElementById('manualDropItem').value = '';
                         successEl.style.display = 'none';
-                    }, 2000);
+                    }, 5000);
                 } else {
                     errorEl.textContent = result.error || result.message || 'Failed to add drop';
                     errorEl.style.display = 'block';
@@ -901,7 +929,8 @@
         async function refreshFromAPI(force = false) {
             try {
                 const boardAtRequest = currentBoardId();
-                const response = await fetch(`${API_URL}/bingo${boardQ()}`);
+                const response = await fetch(`${API_URL}/bingo${boardQ()}`,
+                    { headers: typeof BoardsUI !== 'undefined' ? BoardsUI.readHeaders() : {} });
                 if (response.ok && boardAtRequest === currentBoardId()) {
                     const newData = await response.json();
 
@@ -940,7 +969,94 @@
             }
         }
 
+        // A free square counts as done for everybody when working out lines and sets.
+        function tileDoneFor(tile, player) {
+            return !!tile && (!!tile.free || (Array.isArray(tile.completedBy) && tile.completedBy.includes(player)));
+        }
+
+        // Counting-rule progress for one player: {have, need, done}. Mirrors multiboard.rule_progress.
+        function ruleProgressFor(tile, player) {
+            const rule = tile.rule;
+            if (!rule) return null;
+            const counts = ((tile.ruleProgress || {})[player]) || {};
+            const c = name => Number(counts[name] || 0);
+            const needProgress = items => ({ have: items.reduce((a, i) => a + Math.min(c(i.name), i.need), 0), need: items.reduce((a, i) => a + i.need, 0) });
+            let r;
+            if (rule.mode === 'SUM') {
+                const have = Math.min(rule.items.reduce((a, n) => a + c(n), 0), rule.target);
+                r = { have, need: rule.target };
+            } else if (rule.mode === 'EACH') {
+                r = needProgress(rule.items);
+            } else if (rule.mode === 'AND_OR') {
+                r = { have: rule.groups.filter(g => g.some(i => c(i.name) >= i.need)).length, need: rule.groups.length };
+            } else {
+                r = { have: 0, need: 1 };
+                for (const option of rule.options) {
+                    const p = needProgress(option);
+                    if (p.have >= p.need) { r = p; break; }
+                    if (p.have * r.need > r.have * p.need) r = p;
+                }
+            }
+            r.done = r.have >= r.need;
+            return r;
+        }
+
+        // Points a player earned from one tile they completed: its value times the bonus multiplier stamped when they
+        // completed it, plus any scoring duplicate copies (the board's duplicateDecay). Mirrors multiboard.tile_points.
+        function tilePointsFor(tile, player) {
+            const value = tile.value || 0;
+            let total = value * Number((tile.completedMult || {})[player] || 1);
+            const decay = bingoData.duplicateDecay || [];
+            ((tile.dupMults || {})[player] || []).slice(0, decay.length).forEach((mult, k) => {
+                total += value * Number(mult || 1) * decay[k];
+            });
+            return Math.round(total * 100) / 100;
+        }
+
+        // Bonus multipliers that are live right now for a tile (item/tile ones; a boss one applies to a whole boss).
+        function activeTileBonus(tile, index) {
+            const now = Date.now();
+            let best = 1;
+            (bingoData.modifiers || []).forEach(mod => {
+                if (mod.startDate && now < new Date(mod.startDate)) return;
+                if (mod.endDate && now > new Date(mod.endDate)) return;
+                const hit = mod.type === 'tile' ? mod.targets.includes(index)
+                    : mod.type === 'item' ? (tile.items || []).some(it => mod.targets.some(t => String(t).toLowerCase() === String(it).toLowerCase()))
+                    : false;
+                if (hit) best = Math.max(best, Number(mod.multiplier) || 1);
+            });
+            return best;
+        }
+
+        const escapeHtml = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+        function renderModifierBanner() {
+            const board = document.getElementById('bingoBoard');
+            if (!board) return;
+            let banner = document.getElementById('modifierBanner');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'modifierBanner';
+                board.parentNode.insertBefore(banner, board);
+            }
+            const now = Date.now();
+            const live = (bingoData.modifiers || []).filter(m =>
+                (!m.startDate || now >= new Date(m.startDate)) && (!m.endDate || now <= new Date(m.endDate)));
+            const fmt = d => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+            const parts = live.map(m => {
+                const what = m.type === 'tile' ? `tile${m.targets.length > 1 ? 's' : ''} ${m.targets.map(t => t + 1).join(', ')}`
+                    : m.type === 'boss' ? `drops from ${m.targets.join(', ')}` : m.targets.join(', ');
+                const until = m.endDate ? ` until ${fmt(m.endDate)}` : '';
+                return `<span class="mod-chip">×${m.multiplier} ${m.label ? `${escapeHtml(m.label)}: ` : ''}${escapeHtml(what)}${until}</span>`;
+            });
+            const decay = (bingoData.duplicateDecay || []).map(v => Math.round(v * 100) + '%').join(' → ');
+            const draft = bingoData.draft ? '<span class="mod-chip mod-draft">📝 Draft - only admins can see this board</span>' : '';
+            banner.innerHTML = draft + parts.join('') + (decay ? `<span class="mod-chip">Duplicate drops score ${decay}</span>` : '');
+            banner.style.display = banner.innerHTML ? '' : 'none';
+        }
+
         function renderBoard() {
+            renderModifierBanner();
             console.log('🔄 renderBoard called, bonusOverlayVisible:', bonusOverlayVisible);
             const board = document.getElementById('bingoBoard');
             if (!board) {
@@ -973,6 +1089,12 @@
 
                 // Handle multi-item requirements
                 let progressHtml = '';
+                if (tile.rule && currentPlayer) {
+                    const rp = ruleProgressFor(tile, currentPlayer);
+                    if (rp && !rp.done) {
+                        progressHtml = `<div style="font-size: 11px; color: #cd8b2d; margin-top: 5px; font-weight: bold;" title="${tile.rule.mode}">📊 ${rp.have}/${rp.need}</div>`;
+                    }
+                }
                 if (tile.requiredItems && tile.requiredItems.length > 1 && currentPlayer) {
                     const playerProgress = (tile.itemProgress && tile.itemProgress[currentPlayer]) ? tile.itemProgress[currentPlayer] : [];
                     const collected = playerProgress.length;
@@ -998,10 +1120,18 @@
                     ? `<div style="font-size: 11px; color: ${tile.completedBy.length > 0 ? 'rgba(255,255,255,0.7)' : '#999'}; margin-top: 5px;">(${tile.items.length} item${tile.items.length !== 1 ? 's' : ''} ${tile.requireAllItems ? 'to complete' : 'can complete'})</div>`
                     : '';
 
+                if (tile.free) {
+                    tileEl.classList.add('free-tile');
+                    tileEl.innerHTML = `<div class="tile-content">${tile.displayTitle || 'FREE'}</div><div class="tile-value">free square</div>`;
+                    tileEl.onclick = () => handleTileClick(index);
+                    board.appendChild(tileEl);
+                    return;
+                }
+
                 tileEl.innerHTML = `
                     <div class="tile-content">${displayName}</div>
                     ${imagesHtml}
-                    <div class="tile-value">${tile.value} points</div>
+                    <div class="tile-value">${tile.value} points${activeTileBonus(tile, index) > 1 ? ` <span class="tile-bonus-badge" title="Bonus multiplier active">×${activeTileBonus(tile, index)}</span>` : ''}</div>
                     ${progressHtml}
                     ${itemCountHtml}
                     ${players ? `<div class="tile-players">${players}</div>` : ''}
@@ -1033,7 +1163,7 @@
             for (let col = 0; col < size; col++) {
                 const index = row * size + col;
                 const tile = bingoData.tiles[index];
-                if (!tile || !tile.completedBy || !tile.completedBy.includes(player)) {
+                if (!tileDoneFor(tile, player)) {
                     return false;
                 }
             }
@@ -1046,7 +1176,7 @@
             for (let row = 0; row < size; row++) {
                 const index = row * size + col;
                 const tile = bingoData.tiles[index];
-                if (!tile || !tile.completedBy || !tile.completedBy.includes(player)) {
+                if (!tileDoneFor(tile, player)) {
                     return false;
                 }
             }
@@ -1061,7 +1191,7 @@
                 for (let i = 0; i < size; i++) {
                     const index = i * size + i;
                     const tile = bingoData.tiles[index];
-                    if (!tile || !tile.completedBy || !tile.completedBy.includes(player)) {
+                    if (!tileDoneFor(tile, player)) {
                         return false;
                     }
                 }
@@ -1070,7 +1200,7 @@
                 for (let i = 0; i < size; i++) {
                     const index = i * size + (size - 1 - i);
                     const tile = bingoData.tiles[index];
-                    if (!tile || !tile.completedBy || !tile.completedBy.includes(player)) {
+                    if (!tileDoneFor(tile, player)) {
                         return false;
                     }
                 }
@@ -1102,27 +1232,17 @@
         function openEditModal(index) {
             currentTileIndex = index;
             const tile = bingoData.tiles[index];
-            const textarea = document.getElementById('tileItems');
-            textarea.value = tile.items ? tile.items.join('\n') : '';
             document.getElementById('tileValue').value = tile.value || 10;
             document.getElementById('tileDisplayTitle').value = tile.displayTitle || '';
-
-            // Set multi-item requirement checkbox
-            const requireAllCheckbox = document.getElementById('requireAllItems');
-            requireAllCheckbox.checked = tile.requiredItems && tile.requiredItems.length > 1;
-
-            updateItemPreview();
-            textarea.oninput = updateItemPreview;
+            document.getElementById('tileFree').checked = !!tile.free;
+            document.getElementById('tileRepeat').checked = !!tile.ruleRepeat;
+            fillTileForm(tileFormState(tile));
+            refreshTileEditor();
 
             document.getElementById('editModal').classList.add('active');
         }
 
-        function updateItemPreview() {
-            const items = document.getElementById('tileItems').value
-                .split('\n')
-                .map(i => i.trim())
-                .filter(i => i.length > 0);
-
+        function updateItemPreview(items) {
             const previewDiv = document.getElementById('itemPreview');
 
             if (items.length === 0) {
@@ -1147,7 +1267,7 @@
                     </div>
                     <div style="flex-basis: 100%; height: 0;"></div>
                     <div style="font-size: 11px; color: #2c1810; padding: 5px; width: 100%;">
-                        <strong>Also triggers on:</strong> ${items.slice(1).join(', ')}
+                        <strong>Also uses:</strong> ${items.slice(1).join(', ')}
                     </div>
                 `;
             }
@@ -1163,28 +1283,34 @@
         }
 
         function saveTile() {
-            const items = document.getElementById('tileItems').value
-                .split('\n')
-                .map(i => i.trim())
-                .filter(i => i.length > 0);
-            const value = parseInt(document.getElementById('tileValue').value) || 10;
-            const displayTitle = document.getElementById('tileDisplayTitle').value.trim();
-            const requireAll = document.getElementById('requireAllItems').checked;
+            const tile = bingoData.tiles[currentTileIndex];
+            const free = document.getElementById('tileFree').checked;
+            const result = tileFromForm(readTileForm());
+            if (result.error && !free) {
+                const errorEl = document.getElementById('tileEditError');
+                errorEl.textContent = result.error;
+                errorEl.style.display = 'block';
+                return;
+            }
 
-            bingoData.tiles[currentTileIndex].items = items;
-            bingoData.tiles[currentTileIndex].value = value;
-            bingoData.tiles[currentTileIndex].displayTitle = displayTitle;
+            tile.items = result.items;
+            tile.value = parseInt(document.getElementById('tileValue').value) || 10;
+            tile.displayTitle = document.getElementById('tileDisplayTitle').value.trim();
+            if (free) tile.free = true; else delete tile.free;
 
-            // Handle multi-item requirements
-            if (requireAll && items.length > 1) {
-                bingoData.tiles[currentTileIndex].requiredItems = items;
-                bingoData.tiles[currentTileIndex].itemProgress = bingoData.tiles[currentTileIndex].itemProgress || {};
-                bingoData.tiles[currentTileIndex].requireAllItems = true;
+            const rule = free ? null : result.rule;
+            if (rule) tile.rule = rule; else { delete tile.rule; delete tile.ruleProgress; }
+            if (rule && document.getElementById('tileRepeat').checked) tile.ruleRepeat = true;
+            else { delete tile.ruleRepeat; delete tile.repeatProgress; }
+
+            if (!free && result.requireAll) {
+                tile.requiredItems = result.items;
+                tile.itemProgress = tile.itemProgress || {};
+                tile.requireAllItems = true;
             } else {
-                // Regular tile - remove multi-item fields if they exist
-                delete bingoData.tiles[currentTileIndex].requiredItems;
-                delete bingoData.tiles[currentTileIndex].itemProgress;
-                delete bingoData.tiles[currentTileIndex].requireAllItems;  // ← ADD THIS LINE
+                delete tile.requiredItems;
+                delete tile.itemProgress;
+                delete tile.requireAllItems;
             }
 
             closeModal();
@@ -1564,6 +1690,8 @@
                     console.log('✅ Synced to API successfully');
                 } else {
                     console.log('⚠️  API sync failed with status:', response.status);
+                    const problem = await response.json().catch(() => ({}));
+                    alert(`⚠️ The board was NOT saved: ${problem.error || 'server error ' + response.status}`);
                 }
             } catch (err) {
                 console.log('⚠️  Could not sync to API:', err.message);
@@ -1582,7 +1710,7 @@
                 let complete = true;
                 for (let col = 0; col < size; col++) {
                     const index = row * size + col;
-                    if (!bingoData.tiles[index].completedBy.includes(player)) {
+                    if (!tileDoneFor(bingoData.tiles[index], player)) {
                         complete = false;
                         break;
                     }
@@ -1594,7 +1722,7 @@
                 let complete = true;
                 for (let row = 0; row < size; row++) {
                     const index = row * size + col;
-                    if (!bingoData.tiles[index].completedBy.includes(player)) {
+                    if (!tileDoneFor(bingoData.tiles[index], player)) {
                         complete = false;
                         break;
                     }
@@ -1604,8 +1732,8 @@
 
             let diag1 = true, diag2 = true;
             for (let i = 0; i < size; i++) {
-                if (!bingoData.tiles[i * size + i].completedBy.includes(player)) diag1 = false;
-                if (!bingoData.tiles[i * size + (size - 1 - i)].completedBy.includes(player)) diag2 = false;
+                if (!tileDoneFor(bingoData.tiles[i * size + i], player)) diag1 = false;
+                if (!tileDoneFor(bingoData.tiles[i * size + (size - 1 - i)], player)) diag2 = false;
             }
             if (diag1) completions.diagonals.push(0);
             if (diag2) completions.diagonals.push(1);
@@ -1634,13 +1762,40 @@
                         };
                     }
                     playerScores[player].tiles++;
-                    playerScores[player].points += tile.value;
+                    playerScores[player].points += tilePointsFor(tile, player);
+                });
+            });
+
+            // Admin point corrections (+/-).
+            (bingoData.adjustments || []).forEach(adj => {
+                if (!playerScores[adj.player]) {
+                    playerScores[adj.player] = { tiles: 0, points: 0, lineBonus: 0, lines: {rows: [], cols: [], diagonals: []} };
+                }
+                playerScores[adj.player].points += Number(adj.points) || 0;
+            });
+
+            // Lines banked by "line capture" boards: their tiles were reset, but the points stay.
+            Object.entries(bingoData.captures || {}).forEach(([player, records]) => {
+                if (!playerScores[player]) {
+                    playerScores[player] = { tiles: 0, points: 0, lineBonus: 0, lines: {rows: [], cols: [], diagonals: []} };
+                }
+                (records || []).forEach(rec => {
+                    playerScores[player].tiles += rec.tiles || 0;
+                    playerScores[player].points += (rec.tile_points || 0) + (rec.line_bonus || 0);
+                    playerScores[player].banked = (playerScores[player].banked || 0) + 1;
                 });
             });
 
             Object.keys(playerScores).forEach(player => {
                 const lines = checkLineCompletion(player);
                 playerScores[player].lines = lines;
+
+                (bingoData.setBonuses || []).forEach(group => {
+                    if (group.tiles && group.tiles.length && group.tiles.every(i => tileDoneFor(bingoData.tiles[i], player))) {
+                        playerScores[player].points += group.bonus || 0;
+                        (playerScores[player].sets = playerScores[player].sets || []).push(group.name);
+                    }
+                });
 
                 let totalBonus = 0;
                 lines.rows.forEach(rowIdx => {
@@ -5379,6 +5534,19 @@ async function loadAnalyticsWithFilters() {
                 });
             }
             itemsHtml += '</ul>';
+            if (tile.rule) {
+                const rule = tile.rule;
+                const fmtItem = i => `${i.name}${i.need > 1 ? ` ×${i.need}` : ''}`;
+                const lines = {
+                    SUM: () => `Collect <strong>${rule.target}</strong> in total from: ${rule.items.join(', ')}`,
+                    EACH: () => `Collect <strong>all</strong> of: ${rule.items.map(fmtItem).join(', ')}`,
+                    AND_OR: () => `Get <strong>one from every group</strong>: ${rule.groups.map(g => '(' + g.map(fmtItem).join(' or ') + ')').join(' and ')}`,
+                    OR_AND: () => `Complete <strong>any one set</strong>: ${rule.options.map(o => '(' + o.map(fmtItem).join(' + ') + ')').join(' or ')}`,
+                };
+                itemsHtml += `<p style="font-size: 12px; color: #666; margin-top: 10px;"><em>${lines[rule.mode]()}</em></p>`;
+                const rp = currentPlayer ? ruleProgressFor(tile, currentPlayer) : null;
+                if (rp) itemsHtml += `<p style="font-size: 12px; color: #cd8b2d;"><strong>Your progress: ${rp.have}/${rp.need}</strong></p>`;
+            }
 
             // Build completions HTML
             let completionsHtml = '';
@@ -6824,13 +6992,39 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.18.0",
+                date: "2026-12-17",
+                title: "New tile types",
+                changes: [
+                    { type: "feature", text: "Progress tiles: a tile can now ask for a running total (e.g. 10 of any of several items), every item a set number of times, one item from each group, or one complete set from several options. Your progress shows on the tile, like 6/10." },
+                    { type: "feature", text: "Boards can have set bonuses: finish every tile in a named group of tiles for a bonus." },
+                    { type: "feature", text: "Free squares: a tile that counts as done for everyone when working out lines and sets." },
+                    { type: "feature", text: "Line capture boards: finishing a line banks its points and resets those tiles, so lines can be won again and again." },
+                    { type: "feature", text: "Progress tiles can optionally score again when repeated." },
+                    { type: "improvement", text: "Admins: the Edit Tile window now asks how the tile is completed in plain English and shows what players will need to do. Set bonuses and bonus tiles are picked by clicking them on a small copy of the board." },
+                    { type: "improvement", text: "Admins: a missed drop can now be added so it counts on the board, and ticking a tile by hand applies bonus multipliers and line capture." },
+                    { type: "feature", text: "Admins can check any player and fix mistakes: edit or remove completions and progress, undo a banked line, remove drops added by hand, and add or take away points with a reason." }
+                ]
+            },
+            {
+                version: "v2.17.0",
+                date: "2026-12-11",
+                title: "Bonus multipliers and duplicate drops",
+                changes: [
+                    { type: "feature", text: "Boards can now have bonus multipliers: a boss of the month, bonus items, or a set of double-points tiles, each with its own dates. Live bonuses are shown above the board and as a badge on the affected tiles." },
+                    { type: "feature", text: "Admins can roll a random set of tiles to be worth extra points for a month." },
+                    { type: "feature", text: "Boards can now score duplicate drops: a repeat of an item you already have earns a share of the tile's points (for example 50% for the second copy, 25% for the third)." },
+                    { type: "improvement", text: "The Year in Review points now include bonus multipliers and duplicate drops." }
+                ]
+            },
+            {
                 version: "v2.16.2",
                 date: "2026-12-11",
                 title: "Fairer Year in Review trophies",
                 changes: [
                     { type: "improvement", text: "Last-Minute Hero now goes to whoever completes the most tiles in the final month of the bingo, instead of just the final 24 hours." },
                     { type: "improvement", text: "Speed Demon now goes to whoever completes the most tiles in any single week, instead of a single day." }
-            ]
+                ]
             },
             {
                 version: "v2.16.1",
