@@ -97,6 +97,7 @@
                     <!-- Board switcher (rendered by js/boards.js; hidden unless there is more than one board) -->
                     <div id="boardSwitcher" class="board-switcher" style="display: none;"></div>
                     <div class="board-toolbar">
+                        <button id="swapBtn" class="board-chip" style="display: none;" onclick="toggleSwapMode()" title="Swap the positions of two tiles"><span class="nav-icon">↔️</span> <span class="nav-label">Swap Tiles</span></button>
                         <button id="bonusToggleBtn" class="board-chip" onclick="toggleBonusOverlay()" title="Overlay each tile's bonus multiplier on the board"><span class="nav-icon">🎁</span> <span class="nav-label">Show Bonuses</span></button>
                     </div>
                     <div class="bingo-board" id="bingoBoard"></div>
@@ -1190,7 +1191,7 @@
     <script src="js/tile-editor.js?v=1.0"></script>
     <script src="js/fix-player.js?v=1.1"></script>
     <script src="js/boards.js?v=1.3"></script>
-    <script src="js/app.js?v=4.4"></script>
+    <script src="js/app.js?v=4.6"></script>
     <script src="js/past-bingos.js?v=1.1"></script>
 </body>
 </html>

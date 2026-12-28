@@ -556,6 +556,54 @@ class ResizeBoardTests(ApiTestCase):
         self.assertEqual(self.doc(board_id)['tiles'][15]['items'], ['Bones'])
 
 
+class SwapTilesTests(ApiTestCase):
+    """Admins can swap two tiles; everything that points at a tile number follows."""
+
+    def setUp(self):
+        super().setUp()
+        board = self.client.get('/bingo').get_json()
+        board['tiles'][0]['items'] = ['Dragon claws']
+        board['tiles'][1]['items'] = ['Abyssal whip']
+        self.admin('/update', **board)
+
+    def swap(self, a, b, board='main'):
+        return self.admin('/admin/swap-tiles', boardId=board, a=a, b=b)
+
+    def test_swaps_tiles_and_their_completions(self):
+        self.drop('alice', 'Dragon claws')
+        self.assertEqual(self.swap(0, 1).status_code, 200)
+        tiles = self.client.get('/bingo').get_json()['tiles']
+        self.assertEqual(tiles[0]['items'], ['Abyssal whip'])
+        self.assertEqual(tiles[1]['items'], ['Dragon claws'])
+        self.assertEqual(tiles[1]['completedBy'], ['alice'])
+        self.assertEqual(tiles[0]['completedBy'], [])
+
+    def test_set_bonuses_tile_bonuses_and_banked_lines_follow_the_tiles(self):
+        self.admin('/admin/boards', board={'board_id': 'main', 'setBonuses': [{'name': 'Pair', 'bonus': 5, 'tiles': [0, 3]}],
+                                           'lineReset': True})
+        self.admin('/admin/modifiers', boardId='main', action='save',
+                   modifier={'type': 'tile', 'targets': [1], 'multiplier': 2, 'label': 'x2'})
+        self.drop('alice', 'Dragon claws')
+        self.drop('alice', 'Abyssal whip')            # finishes the top row and banks it
+        before = self.col['bingo'].find_one({'type': 'current_board'})
+        record = before['captures']['alice'][0]
+        self.assertEqual(sorted(record['tileIdx']), [0, 1])
+        self.assertEqual(self.swap(0, 3).status_code, 200)
+        after = self.col['bingo'].find_one({'type': 'current_board'})
+        self.assertEqual(after['setBonuses'][0]['tiles'], [0, 3])          # 0 <-> 3 swapped within the same set
+        self.assertEqual(sorted(after['captures']['alice'][0]['tileIdx']), [1, 3])
+        self.assertEqual(sorted(after['captures']['alice'][0]['removed']), ['1', '3'])
+        self.assertEqual(self.swap(1, 2).status_code, 200)
+        after = self.col['bingo'].find_one({'type': 'current_board'})
+        self.assertEqual([m['targets'] for m in after['modifiers'] if m['type'] == 'tile'], [[2]])
+
+    def test_needs_admin_and_two_different_tiles(self):
+        self.assertEqual(self.client.post('/admin/swap-tiles', json={'password': 'nope', 'a': 0, 'b': 1}).status_code, 401)
+        self.assertEqual(self.swap(0, 0).status_code, 400)
+        self.assertEqual(self.swap(0, 99).status_code, 400)
+        self.assertEqual(self.swap(0, 1, board='nope').status_code, 404)
+
+
 class RecapAfterFixesTests(ApiTestCase):
     """The Year in Review follows captures, undo, removals and adjustments."""
 
