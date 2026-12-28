@@ -927,6 +927,7 @@
         }
 
         async function refreshFromAPI(force = false) {
+            if (saveInFlight) return;   // never replace the board with the server's copy while a save is on its way
             try {
                 const boardAtRequest = currentBoardId();
                 const response = await fetch(`${API_URL}/bingo${boardQ()}`,
@@ -1282,7 +1283,7 @@
             document.getElementById('editModal').classList.remove('active');
         }
 
-        function saveTile() {
+        async function saveTile() {
             const tile = bingoData.tiles[currentTileIndex];
             const free = document.getElementById('tileFree').checked;
             const result = tileFromForm(readTileForm());
@@ -1315,6 +1316,7 @@
 
             closeModal();
             renderBoard();
+            await saveData();
         }
 
         function openBoardSizeModal() {
@@ -1663,6 +1665,8 @@
             input.click();
         }
 
+        let saveInFlight = false;
+
         async function saveData() {
             console.log('💾 Saving data...');
 
@@ -1679,6 +1683,7 @@
                 return;
             }
 
+            saveInFlight = true;
             try {
                 const response = await fetch(`${API_URL}/update`, {
                     method: 'POST',
@@ -1695,6 +1700,9 @@
                 }
             } catch (err) {
                 console.log('⚠️  Could not sync to API:', err.message);
+                alert(`⚠️ The board was NOT saved: could not reach the server (${err.message}). Try again.`);
+            } finally {
+                saveInFlight = false;
             }
         }
 
@@ -6991,6 +6999,14 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.18.2",
+                date: "2026-12-28",
+                title: "Tile edits save again",
+                changes: [
+                    { type: "fix", text: "Editing a tile and pressing Save now saves it to the board. Before, the change showed for a few seconds and was then replaced by the old tile." }
+                ]
+            },
             {
                 version: "v2.18.1",
                 date: "2026-12-28",
