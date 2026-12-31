@@ -236,6 +236,35 @@ def _ensure_tenant_indexes(collections, subdomain):
         print(f"[!] Failed to create indexes for tenant '{subdomain}': {e}")
 
 
+SECRET_BOARD_KEYS = ('password', 'adminPassword')
+
+
+def _strip_secrets(board):
+    for key in SECRET_BOARD_KEYS:
+        board.pop(key, None)
+    return board
+
+
+_scrubbed_tenant_subdomains = set()
+
+
+def _scrub_stored_secrets(collections, subdomain):
+    if subdomain in _scrubbed_tenant_subdomains:
+        return
+    try:
+        for key in SECRET_BOARD_KEYS:
+            collections['bingo'].update_many({key: {'$exists': True}}, {'$unset': {key: ''}})
+            collections['archive'].update_many({f'board.{key}': {'$exists': True}},
+                                               {'$unset': {f'board.{key}': ''}})
+            for archive in collections['archive'].find({f'boards.board.{key}': {'$exists': True}}):
+                for frozen in archive['boards']:
+                    frozen.get('board', {}).pop(key, None)
+                collections['archive'].update_one({'_id': archive['_id']}, {'$set': {'boards': archive['boards']}})
+        _scrubbed_tenant_subdomains.add(subdomain)
+    except Exception as e:
+        print(f"[!] Failed to scrub stored secrets for tenant '{subdomain}': {e}")
+
+
 def get_tenant_collections(tenant_id=None):
     """
     Get MongoDB collections for a specific tenant.
@@ -272,6 +301,7 @@ def get_tenant_collections(tenant_id=None):
         'plugin_raids': db[f'tenant_{subdomain}_plugin_raids']
     }
     _ensure_tenant_indexes(collections, subdomain)
+    _scrub_stored_secrets(collections, subdomain)
     return collections
 
 
@@ -1969,7 +1999,7 @@ def load_bingo_data(tenant_id=None, board_id=None):
             if board:
                 board.pop('_id', None)
                 board.pop('type', None)
-                return board
+                return _strip_secrets(board)
             if board_id and board_id != MAIN_ID:
                 return None
         except Exception as e:
@@ -2007,6 +2037,7 @@ def load_bingo_data(tenant_id=None, board_id=None):
 
 def save_bingo_data(data, tenant_id=None, board_id=None):
     """Save bingo board data to MongoDB or file. board_id None/"main" is the original board."""
+    _strip_secrets(data)
     if USE_MONGODB:
         try:
             # Get tenant-specific collection
@@ -2110,6 +2141,7 @@ def list_boards(collections, event_id=None, include_tiles=False):
             continue
         doc.pop('_id', None)
         doc.pop('type', None)
+        _strip_secrets(doc)
         if not include_tiles:
             summary = {k: v for k, v in doc.items() if k not in ('tiles', 'completions')}
             summary['meta'] = meta

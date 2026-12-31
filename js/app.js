@@ -1106,12 +1106,6 @@
 
                 // Handle multi-item requirements
                 let progressHtml = '';
-                if (tile.rule && currentPlayer) {
-                    const rp = ruleProgressFor(tile, currentPlayer);
-                    if (rp && !rp.done) {
-                        progressHtml = `<div style="font-size: 11px; color: #cd8b2d; margin-top: 5px; font-weight: bold;" title="${tile.rule.mode}">📊 ${rp.have}/${rp.need}</div>`;
-                    }
-                }
                 if (tile.requiredItems && tile.requiredItems.length > 1 && currentPlayer) {
                     const playerProgress = (tile.itemProgress && tile.itemProgress[currentPlayer]) ? tile.itemProgress[currentPlayer] : [];
                     const collected = playerProgress.length;
@@ -7069,6 +7063,14 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.18.5",
+                date: "2026-12-31",
+                title: "Tidier tiles",
+                changes: [
+                    { type: "improvement", text: "Removed the small chart icon and counter from under tiles. You can still see your progress by clicking a tile." }
+                ]
+            },
             {
                 version: "v2.18.4",
                 date: "2026-12-28",
