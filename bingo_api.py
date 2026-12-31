@@ -4767,12 +4767,17 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
     kc_gained = {}
     bosses_killed = {}      # player -> number of different bosses with KC gained (Boss Hopper)
     top_single_boss = {}    # player -> most KC gained at any one boss (Specialist)
+    # Bosses only the plugin counts (Tormented Demon, ...) are added on top, so these totals match the Effort tab.
+    gained_by_player = {}
     for cached in _gained_cache_docs(collections, start_date):
-        snap_player = cached.get('player')
-        boss_gains = cached.get('bosses', {})
-        if not snap_player or not boss_gains:
-            continue
-        gains = [bg.get('gained', 0) for bg in boss_gains.values() if bg.get('gained', 0) > 0]
+        if cached.get('player'):
+            gained_by_player[cached['player']] = {boss: bg.get('gained', 0)
+                                                  for boss, bg in (cached.get('bosses') or {}).items()}
+    plugin_extra = plugin_only_kc_gained(collections, _parse_iso_utc(start_date), _parse_iso_utc(end_date))
+    for snap_player, extra in plugin_extra.items():
+        gained_by_player.setdefault(snap_player, {}).update(extra)
+    for snap_player, boss_gains in gained_by_player.items():
+        gains = [gained for gained in boss_gains.values() if gained > 0]
         total_gained = sum(gains)
         if total_gained > 0:
             kc_gained[snap_player] = total_gained
