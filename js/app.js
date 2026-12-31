@@ -7064,6 +7064,14 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.18.6",
+                date: "2026-12-31",
+                title: "Every trophy on show",
+                changes: [
+                    { type: "fix", text: "The Year in Review card now shows every trophy you earned, instead of stopping at 9 with a \"+1 more\" note. Trophies shrink to fit when you have lots." }
+                ]
+            },
+            {
                 version: "v2.18.5",
                 date: "2026-12-31",
                 title: "Tidier tiles",

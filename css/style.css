@@ -3320,7 +3320,6 @@
         .rc-badge-key b { font-weight: 700; color: var(--rc-gold-hi); }
         .rc-export .rc-badge-key { display: grid; }
         .rc-export .rc-tip { display: none !important; }
-        .rc-more { margin-top: -6px; font: italic 500 11px/1 'Crimson Pro', serif; color: var(--rc-dim); }
         .rc-no-trophies { padding: 18px 20px; font: italic 500 14px/1.3 'Crimson Pro', serif; color: var(--rc-dim); }
 
         /* crowded cards (7+ trophies) get a compact layout so everything still fits inside the frame */
@@ -3336,6 +3335,16 @@
         .rc-tight .rc-divider { width: 64%; margin: 0; }
         .rc-tight .rc-section-title { margin: 0 0 3px; }
         .rc-tight .rc-badge-key { padding: 0 16px 14px; }
+
+        /* 13+ trophies: smaller names so they don't collide, and a shorter top half to make room */
+        .rc-crowded .rc-badge span { font-size: 6.6px; letter-spacing: 0; }
+        .rc-crowded .rc-hero { aspect-ratio: 900 / 250; }
+        .rc-crowded .rc-hero-value { font-size: 40px; }
+        .rc-crowded .rc-place-num { font-size: 38px; }
+        .rc-crowded .rc-divider { width: 48%; }
+        .rc-crowded .rc-hl img { width: 24px; height: 24px; }
+        .rc-crowded .rc-badge-key.rc-two { gap: 0 8px; padding: 0 14px 8px; }
+        .rc-crowded .rc-badge-key.rc-two div { font-size: 8.6px; line-height: 1; }
 
         /* Lightbox: the card sits straight on the dark backdrop, no box, border or scroll bar */
         #recapModal.recap-lightbox {
