@@ -37,13 +37,12 @@ const RECAP_BADGE_INFO = {
     weekday:         { file: 'badge-weekday-warrior',    emoji: '💼', label: 'Weekday Warrior',    desc: 'Most drops on weekdays' }
 };
 
-// Trophy cabinet order (rarest-feeling first) and how many fit on the card.
+// Trophy cabinet order (rarest-feeling first). Every trophy earned is shown; badges shrink as there are more.
 const RECAP_BADGE_ORDER = [
     'mvp', 'biggest_drop', 'rarest_drop', 'silver_spoon', 'tiny_violin', 'top_grinder', 'first_blood', 'closer',
     'most_consistent', 'completionist', 'bingo', 'gold_hoarder', 'boss_hopper', 'specialist', 'last_minute',
     'speed_demon', 'lone_wolf', 'night_owl', 'dry_spell', 'weekend', 'weekday'
 ];
-const RECAP_MAX_BADGES = 9;
 const RECAP_CARD_WIDTH = 540;
 const RECAP_CARD_HEIGHT = Math.round(RECAP_CARD_WIDTH * 1704 / 900);   // frame art is 900x1704
 
@@ -202,9 +201,8 @@ function buildRecapCardHtml(data) {
     // ---- trophies ----
     const owned = (data.badges || []).filter(key => RECAP_BADGE_INFO[key]);
     const earned = RECAP_BADGE_ORDER.filter(key => owned.includes(key));
-    const shown = earned.slice(0, RECAP_MAX_BADGES);
-    const hiddenCount = earned.length - shown.length;
-    const cols = shown.length <= 4 ? Math.max(shown.length, 1) : shown.length <= 8 ? 4 : 5;
+    const shown = earned;
+    const cols = shown.length <= 4 ? Math.max(shown.length, 1) : shown.length <= 8 ? 4 : shown.length <= 10 ? 5 : shown.length <= 12 ? 6 : 7;
     const badgeSize = Math.min(shown.length > 6 ? 60 : 88, Math.floor((410 - (cols - 1) * 8) / cols));
 
     const trophiesHtml = shown.length ? `
@@ -221,7 +219,6 @@ function buildRecapCardHtml(data) {
         <div class="rc-badge-key ${shown.length > 4 ? 'rc-two' : ''}">
             ${shown.map(key => `<div><b>${recapEsc(RECAP_BADGE_INFO[key].label)}</b> — ${recapEsc(RECAP_BADGE_INFO[key].desc)}</div>`).join('')}
         </div>
-        ${hiddenCount > 0 ? `<div class="rc-more">+${hiddenCount} more trophies</div>` : ''}
     ` : `<div class="rc-no-trophies">No trophies this time.<br>The RNG may yet have a redemption arc.</div>`;
 
     // ---- place on the points leaderboard (the big number under the player name) ----
@@ -287,7 +284,7 @@ function buildRecapCardHtml(data) {
 
     return `
         <div class="rc-scale">
-            <div class="rc recap-card ${shown.length > 6 ? 'rc-tight' : ''}" id="recapCardCapture">
+            <div class="rc recap-card ${shown.length > 6 ? 'rc-tight' : ''} ${shown.length > 12 ? 'rc-crowded' : ''}" id="recapCardCapture">
                 <img class="rc-back" src="${art('backing-dark')}" alt="">
                 <img class="rc-frame" src="${art('frame')}" alt="">
                 <div class="rc-inner">
