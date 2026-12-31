@@ -7064,6 +7064,14 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.18.7",
+                date: "2026-12-31",
+                title: "Year in Review KC count",
+                changes: [
+                    { type: "fix", text: "The Year in Review now counts kills at bosses tracked only by the plugin, such as Tormented Demons, so KC Gained and the Top Grinder trophy match the Effort tab." }
+                ]
+            },
+            {
                 version: "v2.18.6",
                 date: "2026-12-31",
                 title: "Every trophy on show",
