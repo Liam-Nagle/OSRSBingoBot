@@ -158,7 +158,7 @@ function recapEsc(value) {
 
 function formatRecapGp(value) {
     if (!value) return '0 gp';
-    if (value >= 1000000) return (value / 1000000).toFixed(2).replace(/\.00$/, '').replace(/0$/, '') + 'M gp';
+    if (value >= 1000000) return (value / 1000000).toFixed(2).replace(/\.?0+$/, '') + 'M gp';
     if (value >= 1000) return (value / 1000).toFixed(1).replace(/\.0$/, '') + 'K gp';
     return `${value.toLocaleString()} gp`;
 }
@@ -357,7 +357,7 @@ function layoutRecapCard() {
     const scale = document.querySelector('#recapModalBody .rc-scale');
     if (scale) {
         const fitWidth = (window.innerWidth - 24) / RECAP_CARD_WIDTH;
-        const fitHeight = (window.innerHeight - 96) / RECAP_CARD_HEIGHT;
+        const fitHeight = (window.innerHeight - 120) / RECAP_CARD_HEIGHT;
         scale.style.zoom = Math.max(0.25, Math.min(1, fitWidth, fitHeight));
     }
 }

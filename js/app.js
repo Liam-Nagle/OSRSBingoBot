@@ -286,19 +286,12 @@
         // state: {loading:true} | {error:'...'} | {data:{...}}. The recap opens as a bare lightbox: just the
         // card on a dark backdrop with two buttons under it. Clicking the backdrop (or Esc, or the corner x) closes it.
         function renderRecapModalContent(state) {
-            let bodyHtml;
+            stopRecapStory();
+            let bodyHtml = '';
             if (state.loading) {
                 bodyHtml = '<div class="rc-msg">Loading your recap...</div>';
             } else if (state.error || !state.data) {
                 bodyHtml = `<div class="rc-msg">${state.error || 'No recap data available.'}</div>`;
-            } else {
-                bodyHtml = buildRecapCardHtml(state.data) + `
-                    <div class="recap-actions">
-                        <button class="rc-btn" onclick="downloadRecapImage()">Download PNG</button>
-                        <button class="rc-btn" onclick="copyRecapImage()">Copy to Clipboard</button>
-                    </div>
-                    <p id="recapActionStatus" class="rc-status"></p>
-                `;
             }
 
             let modal = document.getElementById('recapModal');
@@ -314,10 +307,11 @@
             document.getElementById('recapModalBody').innerHTML = bodyHtml;
             modal.classList.add('active');
             document.body.classList.add('recap-open');
-            if (document.getElementById('recapCardCapture')) prepareRecapCard();
+            if (!state.loading && !state.error && state.data) startRecapStory(state.data);
         }
 
         function closeRecapModal() {
+            stopRecapStory();
             const modal = document.getElementById('recapModal');
             if (modal) modal.remove();
             document.body.classList.remove('recap-open');
@@ -7063,6 +7057,15 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.19.0",
+                date: "2026-12-31",
+                title: "Year in Review is now a story",
+                changes: [
+                    { type: "feature", text: "Your Year in Review now plays as a set of animated pages: your total loot and top 5 drops, your rarest drops and luck, your journey through the event, and a trophy cabinet, finishing on the card you can download and share. Tap to move forwards or back, and hold to pause." },
+                    { type: "fix", text: "GP amounts of round tens or hundreds of millions no longer lose a zero (180M was showing as 18M)." }
+                ]
+            },
             {
                 version: "v2.18.7",
                 date: "2026-12-31",

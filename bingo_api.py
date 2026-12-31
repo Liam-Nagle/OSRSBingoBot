@@ -4699,11 +4699,12 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
             done_at = _parse_iso_utc(iso)
             if done_at:
                 completion_times.setdefault(player, []).append(done_at)
-            entry = first_last.setdefault(player, {'first': iso, 'first_tile': title, 'last': iso, 'last_tile': title})
+            entry = first_last.setdefault(player, {'first': iso, 'first_tile': title, 'first_item': first_item_name,
+                                                   'last': iso, 'last_tile': title, 'last_item': first_item_name})
             if iso < entry['first']:
-                entry['first'], entry['first_tile'] = iso, title
+                entry['first'], entry['first_tile'], entry['first_item'] = iso, title, first_item_name
             if iso > entry['last']:
-                entry['last'], entry['last_tile'] = iso, title
+                entry['last'], entry['last_tile'], entry['last_item'] = iso, title, first_item_name
             if event_earliest is None or iso < event_earliest[0]:
                 event_earliest = (iso, player)
             if event_latest is None or iso > event_latest[0]:
@@ -4724,7 +4725,7 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
             continue
         stats = drop_stats.setdefault(player, {
             'drop_count': 0, 'gp_total': 0, 'days': set(), 'most_valuable': None, 'rarest_drop': None,
-            'night': 0, 'weekend': 0, 'weekday': 0
+            'night': 0, 'weekend': 0, 'weekday': 0, 'top': {}, 'rare': {}
         })
         stats['drop_count'] += 1
         value = d.get('value', 0) or 0
@@ -4740,6 +4741,11 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
             stats['most_valuable'] = (value, d.get('item'))
         if value > 0 and (biggest_drop is None or value > biggest_drop[0]):
             biggest_drop = (value, player, d.get('item'))
+        if value > 0 and d.get('item'):
+            # one row per item (best single value + times received), for the story's top 5
+            row = stats['top'].setdefault(d['item'], {'item': d['item'], 'value': 0, 'count': 0})
+            row['value'] = max(row['value'], value)
+            row['count'] += 1
 
         # A drop can carry a rarity_1_in Dink happens to show without being the
         # actual chase item for that boss (e.g. Muspah's Frozen cache, Duke's
@@ -4752,6 +4758,11 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
         is_curated_item = item_name.lower() in NOTABLE_ITEM_NAMES
         if is_curated_item and r1 and (stats['rarest_drop'] is None or r1 > stats['rarest_drop'][0]):
             stats['rarest_drop'] = (r1, item_name, d.get('rarity'))
+        if is_curated_item and r1:
+            row = stats['rare'].setdefault(item_name.lower(), {'item': item_name, 'rarity_1_in': 0, 'count': 0})
+            if r1 > row['rarity_1_in']:
+                row['rarity_1_in'], row['rarity'] = r1, d.get('rarity')
+            row['count'] += 1
 
     rarest_drop_overall = None  # (rarity_1_in, player)
     for player, stats in drop_stats.items():
@@ -4882,11 +4893,15 @@ def compute_event_recap(collections, start_date, end_date, board_doc=None):
             'distinct_days': len(stats.get('days', set())),
             'most_valuable_drop': {'item': most_valuable[1], 'value': most_valuable[0]} if most_valuable else None,
             'rarest_drop': {'item': rarest[1], 'rarity': rarest[2]} if rarest else None,
+            'top_drops': sorted(stats.get('top', {}).values(), key=lambda r: r['value'], reverse=True)[:5],
+            'rarest_drops': sorted(stats.get('rare', {}).values(), key=lambda r: r['rarity_1_in'], reverse=True)[:3],
             'kc_gained': kc_gained.get(player, 0),
             'luck_score': round(luck_score[player], 2) if player in luck_score else None,
             'first_tile': tile_dates.get('first_tile'),
+            'first_tile_item': tile_dates.get('first_item'),
             'first_tile_at': tile_dates.get('first'),
             'last_tile': tile_dates.get('last_tile'),
+            'last_tile_item': tile_dates.get('last_item'),
             'last_tile_at': tile_dates.get('last'),
             'badges': badges
         }

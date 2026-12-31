@@ -1,0 +1,346 @@
+/* Year in Review story (js/recap-story.js). Same 540x1022 footprint as the card it ends on. */
+.rs { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.rs-progress { display: flex; gap: 5px; width: min(540px, calc(100vw - 120px)); }
+.rs-progress button { position: relative; flex: 1; height: 14px; margin: 0; padding: 5px 0; background: none; border: 0; box-shadow: none; cursor: pointer; }
+.rs-progress button::before { content: none; }
+.rs-progress button::after { content: ''; position: absolute; left: 0; right: 0; top: 5px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.22); }
+.rs-progress i { position: relative; z-index: 1; display: block; height: 4px; border-radius: 2px; background: #e9b94a; }
+.rs-view { display: flex; flex-direction: column; align-items: center; }
+
+.rs-slide {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 540px;
+    height: 1022px;
+    padding: 46px 32px 32px;
+    overflow: hidden;
+    border: 2px solid #8b6914;
+    border-radius: 18px;
+    /* the card's own backing, enlarged so its frame-shaped cut corners fall outside the slide */
+    background: url('../img/recap/backing-dark.png') center / 124% 112% no-repeat #2b1d10;
+    color: #f4e7c6;
+    font-family: 'Crimson Pro', Georgia, serif;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-touch-callout: none;
+}
+.rs-slide img { -webkit-user-drag: none; }
+.rs-slide h2 { margin: 6px 0 14px; font: 900 38px/1.1 'Cinzel', serif; letter-spacing: 2px; text-transform: uppercase; color: #f8e2a0; }
+.rs-slide h3 { margin: 26px 0 12px; font: 700 14px/1 'Cinzel', serif; letter-spacing: 3px; text-transform: uppercase; color: #e9b94a; }
+.rs-slide p { margin: 6px 0 0; font: italic 500 17px/1.3 'Crimson Pro', serif; color: #b9a27a; }
+.rs-slide sup { font-size: 0.45em; }
+.rs-eyebrow { font: 700 12px/1 'Cinzel', serif; letter-spacing: 3px; text-transform: uppercase; color: #b9a27a; }
+.rs-big { font: 900 72px/1.15 'Cinzel', serif; color: #f3cf6a; text-shadow: 0 3px 0 rgba(0, 0, 0, 0.6); }
+.rs-sub { font: italic 500 20px/1.4 'Crimson Pro', serif; color: #e8cf93; }
+.rs-mid { margin-top: 8px; font: 700 24px/1.2 'Crimson Pro', serif; }
+.rs-good { color: #8fd36b; }
+.rs-bad { color: #e08a6a; }
+
+.rs-list { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.rs-row, .rs-panel { box-sizing: border-box; background: rgba(0, 0, 0, 0.3); border: 1px solid rgba(233, 185, 74, 0.25); border-radius: 10px; }
+.rs-row { display: flex; align-items: center; gap: 14px; min-height: 86px; padding: 8px 16px; text-align: left; }
+.rs-tall { min-height: 112px; }
+.rs-rank { width: 20px; flex: none; font: 900 22px/1 'Cinzel', serif; color: #e9b94a; }
+.rs-icon { display: flex; flex: none; align-items: center; justify-content: center; width: 62px; height: 62px; }
+.rs-icon img { max-width: 100%; max-height: 100%; filter: drop-shadow(0 0 3px rgba(248, 226, 160, 0.55)); }
+.rs-name { flex: 1; min-width: 0; font: 700 20px/1.15 'Crimson Pro', serif; overflow-wrap: anywhere; }
+.rs-name em { display: block; margin-top: 3px; font-size: 15px; font-weight: 500; color: #b9a27a; }
+.rs-row > strong { flex: none; font: 900 19px/1 'Cinzel', serif; color: #f8e2a0; }
+.rs-panel { width: 100%; margin-top: 18px; padding: 18px; }
+.rs-panel small { font: 700 12px/1 'Cinzel', serif; letter-spacing: 3px; text-transform: uppercase; color: #e9b94a; }
+.rs-stats { display: flex; width: 100%; margin: 8px 0 10px; }
+.rs-stats div { flex: 1; }
+.rs-stats b { display: block; font: 900 36px/1.2 'Cinzel', serif; }
+.rs-panel + .rs-sub { margin-top: 30px; }
+.rs-stats i { font: 700 11px/1 'Cinzel', serif; font-style: normal; letter-spacing: 2px; text-transform: uppercase; color: #b9a27a; }
+
+/* Trophy cabinet: dark timber, gilded frame and jewel details.
+   The DOM, trophy placement and door/trophy animations remain driven by recap-story.js. */
+.rs-cabinet {
+    --wood: repeating-linear-gradient(91deg, rgba(0,0,0,.25) 0 2px, transparent 2px 7px, rgba(255,190,110,.08) 7px 9px, transparent 9px 17px),
+        linear-gradient(90deg, #241307 0%, #6b3d1a 18%, #3b210f 50%, #75451e 82%, #241307 100%);
+    --brass: linear-gradient(145deg, #fff6d2 0%, #e8c36a 18%, #a96e1e 42%, #f4d47e 58%, #75450e 78%, #e8bd5e 100%);
+    position: relative;
+    isolation: isolate;
+    flex: none;
+    width: 450px;
+    height: 700px;
+    margin-top: 40px;
+    perspective: 1400px;
+    border-radius: 9px;
+    background:
+        radial-gradient(ellipse at 50% 18%, rgba(255,220,150,.25), transparent 48%),
+        radial-gradient(ellipse at 50% 72%, rgba(255,166,55,.12), transparent 58%),
+        repeating-linear-gradient(45deg, rgba(0,0,0,.13) 0 1px, transparent 1px 13px),
+        repeating-linear-gradient(-45deg, rgba(0,0,0,.11) 0 1px, transparent 1px 13px),
+        linear-gradient(180deg, #3a1c0b 0%, #170b06 100%);
+    box-shadow: inset 0 0 46px 18px rgba(0,0,0,.72), 0 24px 42px rgba(0,0,0,.72), 0 0 24px rgba(218,164,65,.13);
+}
+/* Continuous outer gilt moulding and inset highlight. */
+.rs-cabinet::before {
+    content: '';
+    position: absolute;
+    z-index: 4;
+    inset: -8px;
+    border: 10px solid transparent;
+    border-image: linear-gradient(135deg, #fff0b2, #8b5817 18%, #f6d77d 34%, #6e430f 52%, #e9bf61 70%, #fff0b2) 1;
+    box-shadow: inset 0 0 0 2px rgba(255,235,170,.55), 0 0 0 2px #321b09, 0 8px 18px rgba(0,0,0,.65);
+    pointer-events: none;
+}
+/* Four blue-white diamond studs on the front moulding. */
+.rs-cabinet::after {
+    content: '';
+    position: absolute;
+    z-index: 6;
+    inset: -13px;
+    pointer-events: none;
+    background:
+        radial-gradient(circle, #fff 0 9%, #bcecff 11% 24%, #2878b5 28% 43%, #f7d77a 46% 57%, transparent 61%) 16px 16px / 24px 24px no-repeat,
+        radial-gradient(circle, #fff 0 9%, #bcecff 11% 24%, #2878b5 28% 43%, #f7d77a 46% 57%, transparent 61%) calc(100% - 16px) 16px / 24px 24px no-repeat,
+        radial-gradient(circle, #fff 0 9%, #bcecff 11% 24%, #2878b5 28% 43%, #f7d77a 46% 57%, transparent 61%) 16px calc(100% - 16px) / 24px 24px no-repeat,
+        radial-gradient(circle, #fff 0 9%, #bcecff 11% 24%, #2878b5 28% 43%, #f7d77a 46% 57%, transparent 61%) calc(100% - 16px) calc(100% - 16px) / 24px 24px no-repeat;
+    filter: drop-shadow(0 0 6px rgba(105,190,255,.75));
+}
+.rs-cabinet.rs-art { background: center / 100% 100% no-repeat; box-shadow: none; }
+.rs-art .rs-deco { display: none; }
+.rs-cabinet + .rs-caption { flex: none; }
+
+/* Crowned crest and upper cornice. */
+.rs-crown {
+    position: absolute; z-index: 4; left: -18px; right: -18px; top: -22px; height: 34px;
+    background: var(--wood);
+    border: 2px solid #8e5b1c;
+    border-bottom: 4px solid #d9ad51;
+    border-radius: 8px 8px 3px 3px;
+    box-shadow: inset 0 2px 0 rgba(255,235,170,.5), 0 8px 14px rgba(0,0,0,.65);
+}
+.rs-crown::before {
+    content: ''; position: absolute; left: 86px; right: 86px; bottom: 100%; height: 38px;
+    background: linear-gradient(180deg, #70451d, #2c1609);
+    border: 3px solid #d7ad59; border-bottom: 0;
+    border-radius: 60% 60% 0 0 / 100% 100% 0 0;
+    box-shadow: inset 0 5px 8px rgba(255,225,150,.18);
+}
+.rs-crown::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: 5px; height: 4px;
+    background: linear-gradient(90deg, #70420e, #fff0ae 20%, #b77b20 50%, #fff0ae 80%, #70420e);
+    box-shadow: 0 2px 5px rgba(0,0,0,.7);
+}
+.rs-crown i {
+    position: absolute; left: 50%; top: -26px; width: 25px; height: 25px; margin-left: -12px;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #fff 0%, #a9e8ff 24%, #3689c4 52%, #123e78 100%);
+    border: 3px solid #f0ce75;
+    box-shadow: 0 0 0 2px #6d430f, 0 0 18px rgba(104,195,255,.85);
+}
+.rs-pillar {
+    position: absolute; z-index: 2; top: 0; bottom: 56px; width: 37px;
+    background: var(--wood);
+    border-left: 2px solid rgba(255,220,145,.45);
+    border-right: 2px solid rgba(25,12,4,.9);
+    box-shadow: 0 0 15px rgba(0,0,0,.75), inset 0 0 8px rgba(255,211,125,.13);
+}
+.rs-pillar.rs-left { left: 0; }
+.rs-pillar.rs-right { right: 0; }
+.rs-pillar::before {
+    content: ''; position: absolute; left: 9px; right: 9px; top: 72px; bottom: 16px;
+    border-radius: 7px;
+    background: linear-gradient(90deg, rgba(0,0,0,.5), rgba(255,220,155,.13), rgba(0,0,0,.42));
+    box-shadow: inset 2px 0 4px rgba(0,0,0,.7), 1px 0 0 rgba(255,215,150,.35);
+}
+.rs-pillar::after {
+    content: ''; position: absolute; left: 4px; right: 4px; top: 38px; height: 24px;
+    border-radius: 5px;
+    background: var(--brass);
+    border: 1px solid #68400f;
+    box-shadow: 0 2px 5px rgba(0,0,0,.7), inset 0 1px 0 #fff0b5;
+}
+.rs-cabinet h2 {
+    position: absolute; z-index: 3; left: 66px; right: 66px; top: 24px;
+    margin: 0; padding: 10px 0;
+    font-size: 20px; letter-spacing: 1.5px;
+    color: #3a2108; background: var(--brass);
+    border: 2px solid #70450f; border-radius: 5px;
+    box-shadow: 0 0 0 2px rgba(255,225,150,.45), 0 6px 12px rgba(0,0,0,.7);
+    text-shadow: 0 1px 0 rgba(255,245,200,.7);
+}
+.rs-cabinet.rs-art h2 {
+    left: 0; right: 0; top: 32px; font-size: 24px; color: #f8e2a0;
+    background: none; box-shadow: none; text-shadow: 0 2px 0 rgba(0,0,0,.8);
+}
+
+/* Gilded plinth and player nameplate. */
+.rs-base {
+    position: absolute; z-index: 3; left: -12px; right: -12px; bottom: -14px; height: 70px;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--wood);
+    border: 2px solid #805017; border-top: 5px solid #e4bd65;
+    border-radius: 4px 4px 8px 8px;
+    box-shadow: inset 0 3px 0 rgba(255,239,180,.55), inset 0 -9px 0 rgba(0,0,0,.45), 0 8px 16px rgba(0,0,0,.6);
+}
+.rs-base::before, .rs-base::after {
+    content: ''; position: absolute; top: 24px; width: 19px; height: 19px; border-radius: 50%;
+    background: radial-gradient(circle at 30% 25%, #fff4c5, #d6a342 42%, #70420d 78%);
+    border: 1px solid #57340d; box-shadow: 0 3px 5px rgba(0,0,0,.7);
+}
+.rs-base::before { left: 40px; }
+.rs-base::after { right: 40px; }
+.rs-base b {
+    max-width: 290px; overflow: hidden; white-space: nowrap; padding: 8px 24px;
+    font: 900 16px/1 'Cinzel', serif; letter-spacing: 2px; text-transform: uppercase;
+    color: #3a2405; background: var(--brass);
+    border: 1px solid #6b430f; border-radius: 3px;
+    box-shadow: 0 0 0 2px rgba(255,229,160,.4), 0 3px 8px rgba(0,0,0,.7);
+}
+
+/* Four display bays; trophy elements stay real HTML and retain their click targets. */
+.rs-shelves {
+    position: absolute; z-index: 1; left: 9%; right: 9%; top: 84px; height: 560px;
+    display: grid; grid-template-rows: repeat(4, 140px);
+}
+.rs-shelf {
+    position: relative; display: flex; align-items: flex-end; justify-content: space-evenly;
+    background:
+        radial-gradient(ellipse 58% 75% at 50% 0%, rgba(255,222,155,.24), transparent 72%),
+        linear-gradient(90deg, rgba(0,0,0,.18), transparent 18% 82%, rgba(0,0,0,.18));
+}
+.rs-shelf::after {
+    content: ''; position: absolute; left: -8px; right: -8px; top: 100%; height: 12px;
+    background: linear-gradient(#fff0bd 0 2px, #d49b3e 2px 5px, #754315 5px 8px, #2b1608 8px);
+    border-bottom: 1px solid #e2b85e;
+    box-shadow: 0 10px 14px rgba(0,0,0,.7), 0 0 12px rgba(255,190,80,.14);
+}
+.rs-art .rs-shelf::after { content: none; }
+.rs-trophy {
+    display: flex; flex-direction: column-reverse; align-items: center;
+    width: calc(100% / var(--rs-per)); margin: 0; padding: 0;
+    background: none; border: 0; box-shadow: none; cursor: help;
+}
+.rs-trophy::before { content: none; }
+.rs-trophy img {
+    width: min(100%, 96px); height: auto;
+    filter: drop-shadow(0 7px 5px rgba(0,0,0,.8)) drop-shadow(0 0 4px rgba(255,210,120,.25));
+    transition: transform .18s ease, filter .18s ease;
+}
+.rs-trophy:hover img, .rs-trophy:focus-visible img {
+    transform: translateY(-5px) scale(1.08);
+    filter: drop-shadow(0 0 10px rgba(255,225,150,.95)) drop-shadow(0 7px 5px rgba(0,0,0,.8));
+}
+.rs-trophy span {
+    margin-bottom: 2px; font: 700 9px/1.1 'Cinzel', serif;
+    text-transform: uppercase; color: #ffe7a5;
+    text-shadow: 0 1px 3px #000, 0 0 7px rgba(255,190,75,.45);
+}
+.rs-slide .rs-caption { margin-top: 36px; }
+
+/* Glass doors retain the original 1.5s swing-open animation and timing. */
+.rs-door {
+    position: absolute; z-index: 5; top: 8px; bottom: 56px; width: 50%;
+    overflow: hidden; pointer-events: none;
+    border: 12px solid #5a3515; box-sizing: border-box;
+    box-shadow: inset 0 0 0 2px #e2bd68, inset 0 0 18px rgba(180,220,255,.22);
+    background:
+        linear-gradient(115deg, rgba(190,225,255,.08) 0 25%, rgba(255,255,255,.36) 36%, rgba(190,225,255,.08) 48% 100%),
+        linear-gradient(90deg, rgba(130,180,220,.08), rgba(255,255,255,.04));
+    animation: rs-door 1.5s .5s cubic-bezier(.6,0,.3,1) forwards;
+}
+.rs-door.rs-left { left: 0; transform-origin: left center; --rs-swing: -105deg; }
+.rs-door.rs-right { right: 0; transform-origin: right center; --rs-swing: 105deg; }
+.rs-door i {
+    position: absolute; top: 47%; width: 8px; height: 44px; border-radius: 4px;
+    background: var(--brass); border: 1px solid #70440f;
+    box-shadow: 0 2px 5px rgba(0,0,0,.75), inset 0 1px 0 #fff0b8;
+}
+.rs-door.rs-left i { right: 6px; }
+.rs-door.rs-right i { left: 6px; }
+@keyframes rs-door { 70% { opacity: 1; } to { transform: rotateY(var(--rs-swing)); opacity: 0; visibility: hidden; } }
+.rs-paused .rs-door { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .rs-door { display: none; } }
+
+.rs-in { animation: rs-in .5s ease-out both; animation-delay: calc(var(--i) * .22s); }
+.rs-trophy.rs-in { animation-delay: calc(var(--i) * .14s); }
+.rs-paused .rs-in { animation-play-state: paused; }
+@keyframes rs-in { from { opacity: 0; transform: translateY(16px) scale(.96); } }
+@media (prefers-reduced-motion: reduce) { .rs-in { animation: none; } }
+
+/* ---- the show: spotlights, gold lettering and a countdown to number one ---- */
+.rs-slide { border: 3px solid #c99a45; box-shadow: inset 0 0 90px 30px rgba(0, 0, 0, 0.75); }
+.rs-slide > :not(.rs-fx) { position: relative; z-index: 1; }
+
+.rs-fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.rs-fx i { position: absolute; display: block; }
+.rs-rays { left: 50%; top: 230px; width: 1400px; height: 1400px; margin: -700px; border-radius: 50%;
+    background: repeating-conic-gradient(rgba(255, 214, 120, 0.2) 0 7deg, transparent 7deg 18deg);
+    -webkit-mask: radial-gradient(circle, #000 0, transparent 62%); mask: radial-gradient(circle, #000 0, transparent 62%);
+    animation: rs-spin 40s linear infinite; }
+.rs-spot { top: -80px; width: 190px; height: 1100px; transform-origin: 50% 0; background: linear-gradient(rgba(255, 240, 190, 0.3), transparent 80%); clip-path: polygon(44% 0, 56% 0, 100% 100%, 0 100%); }
+.rs-spot.rs-left { left: -30px; animation: rs-swing-left 4s ease-in-out infinite alternate; }
+.rs-spot.rs-right { right: -30px; animation: rs-swing-right 4s ease-in-out infinite alternate; }
+.rs-spark { width: var(--s); height: var(--s); background: #fff6d0; clip-path: polygon(50% 0, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0 50%, 40% 40%); animation: rs-twinkle var(--d) var(--w) ease-in-out infinite; }
+@keyframes rs-spin { to { transform: rotate(360deg); } }
+@keyframes rs-swing-left { from { transform: rotate(-8deg); } to { transform: rotate(-44deg); } }
+@keyframes rs-swing-right { from { transform: rotate(8deg); } to { transform: rotate(44deg); } }
+@keyframes rs-twinkle { 0%, 100% { transform: scale(0) rotate(0); } 50% { transform: scale(1) rotate(90deg); } }
+
+/* molten-gold lettering with a sweeping shine */
+.rs-slide > h2, .rs-hero > span, .rs-finish .rs-big {
+    background: linear-gradient(110deg, #b57a1e 0%, #f3cf6a 30%, #fffbe8 45%, #f3cf6a 60%, #b57a1e 100%) 0 0 / 250% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent; text-shadow: none;
+    filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.7)) drop-shadow(0 0 16px rgba(233, 185, 74, 0.55));
+}
+.rs-hero > span { display: inline-block; animation: rs-shine 2.6s linear infinite; }
+@keyframes rs-shine { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+
+/* the card's own artwork */
+.rs-slide > h2::after { content: ''; display: block; width: 360px; height: 34px; margin: 4px auto 0; background: url('../img/recap/divider.png') center / 100% 100% no-repeat; }
+.rs-hero { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 900 / 300; background: url('../img/recap/hero-panel.png') center / 100% 100% no-repeat; }
+
+/* number one is a showcase card, revealed last */
+.rs-row:first-child { flex-direction: column; gap: 6px; padding: 16px; text-align: center; border: 2px solid #fff0b8; background: radial-gradient(circle at 50% 35%, rgba(255, 214, 110, 0.45), rgba(20, 10, 2, 0.88) 70%); box-shadow: 0 0 34px rgba(255, 214, 110, 0.6); }
+.rs-row:first-child .rs-rank { width: auto; }
+.rs-row:first-child .rs-rank::before { content: '\2605  No. '; }
+.rs-row:first-child .rs-rank::after { content: ' \2605'; }
+.rs-row:first-child .rs-icon { width: 130px; height: 130px; }
+.rs-row:first-child .rs-name { flex: none; font-size: 28px; }
+.rs-row:first-child > strong { font-size: 30px; }
+.rs-row:not(:first-child) { min-height: 70px; }
+.rs-row:not(:first-child) .rs-icon { height: 52px; }
+.rs-row.rs-in { animation-name: rs-reveal; animation-duration: 0.7s; }
+.rs-row.rs-in:nth-child(5) { animation-delay: 1s; }
+.rs-row.rs-in:nth-child(4) { animation-delay: 1.7s; }
+.rs-row.rs-in:nth-child(3) { animation-delay: 2.4s; }
+.rs-row.rs-in:nth-child(2) { animation-delay: 3.1s; }
+.rs-row.rs-in:first-child { animation-name: rs-grand; animation-delay: 4.2s; animation-duration: 1s; }
+@keyframes rs-reveal { from { opacity: 0; transform: rotateX(-90deg); filter: brightness(3); } }
+@keyframes rs-grand { from { opacity: 0; transform: scale(0.2); filter: brightness(5); } 65% { opacity: 1; transform: scale(1.07); } }
+
+/* journey: first and last tile with their icons, and a cup for a top-three finish */
+.rs-step { display: flex; align-items: center; gap: 12px; padding: 14px 18px; }
+.rs-step > div:last-child { flex: 1; min-width: 0; padding-right: 84px; } /* balances the icon so the text stays centred */
+.rs-step .rs-icon { width: 72px; height: 72px; }
+.rs-finish { display: flex; align-items: center; justify-content: center; gap: 28px; }
+.rs-cup { width: 84px; height: 95px; filter: drop-shadow(0 0 14px var(--rs-glow)); animation: rs-bob 1.8s ease-in-out infinite alternate; }
+@keyframes rs-bob { to { transform: translateY(-7px) scale(1.06); } }
+
+.rs-paused .rs-fx i, .rs-paused .rs-cup, .rs-paused .rs-hero > span { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+    .rs-fx { display: none; }
+    .rs-slide .rs-in, .rs-cup, .rs-hero > span { animation: none !important; }
+}
+
+/* ---- cabinet adjustments ---- */
+/* no blue gem studs or top jewel */
+.rs-cabinet::after, .rs-crown i { display: none; }
+/* the half circle uses the same timber as the rest */
+.rs-crown::before { background: var(--wood); }
+/* the base sits in front of the gold moulding, so the moulding no longer cuts across it and the nameplate is centred */
+.rs-base { z-index: 5; padding-bottom: 4px; box-sizing: border-box; }
+.rs-art .rs-base { display: none; }
+/* drawer knobs level with the nameplate */
+.rs-base::before, .rs-base::after { top: 19px; }
