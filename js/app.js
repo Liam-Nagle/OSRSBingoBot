@@ -7058,6 +7058,14 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.19.1",
+                date: "2027-01-01",
+                title: "Year in Review card fix",
+                changes: [
+                    { type: "fix", text: "Player names were cut off on some downloaded Year in Review cards, mainly those with 5 or 6 trophies." }
+                ]
+            },
+            {
                 version: "v2.19.0",
                 date: "2026-12-31",
                 title: "Year in Review is now a story",
