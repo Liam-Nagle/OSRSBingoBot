@@ -61,6 +61,9 @@ const BoardsUI = (() => {
         return 'live';
     }
 
+    // [start, end] dates of the board being viewed (its own, else its event's).
+    const currentWindow = () => (current() ? windowOf(current()) : [null, null]);
+
     function pickDefaultBoard() {
         try {
             const saved = boards.find(b => b.meta.board_id === localStorage.getItem(LS_BOARD));
@@ -102,7 +105,11 @@ const BoardsUI = (() => {
         if (!bar) return;
         if (boards.length <= 1) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
         bar.style.display = '';
-        const groups = events.filter(ev => (ev.boards || []).length);
+        // While something is live, finished events drop out of the switcher (they are under Past Bingos).
+        const somethingLive = boards.some(b => statusOf(b) === 'live');
+        const finished = ev => !!ev.endDate && new Date(ev.endDate) < new Date();
+        const groups = events.filter(ev => (ev.boards || []).length
+            && (!somethingLive || !finished(ev) || ev.boards.some(b => b.meta.board_id === currentId)));
         const showEventNames = groups.length > 1;
         const pill = (b, ev) => {
             const id = b.meta.board_id;
@@ -403,6 +410,7 @@ const BoardsUI = (() => {
 
     // ---- shared render ------------------------------------------------------------------------
     function renderAll() {
+        if (typeof updateEventTimer === 'function') updateEventTimer();
         renderSwitcher();
         renderLeaderboardBar();
     }
@@ -855,7 +863,7 @@ const BoardsUI = (() => {
     }
 
     return {
-        init, refreshIndex, currentBoardId, current, isMain, boardQuery,
+        init, refreshIndex, currentBoardId, current, currentWindow, isMain, boardQuery,
         switchBoard, stepBoard, setLeaderboardScope, toggleCustom,
         mountStatsScope, setStatsScope, applyStatsRange, hasStatsScope, statsScopeQuery,
         needsServerLeaderboard, renderServerLeaderboard, renderLeaderboardBar,

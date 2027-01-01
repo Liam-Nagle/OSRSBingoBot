@@ -7090,6 +7090,15 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.22.0",
+                date: "2027-01-01",
+                title: "Countdown follows your board",
+                changes: [
+                    { type: "fix", text: "The countdown now runs to the end of the board you are viewing, instead of the end of the whole event." },
+                    { type: "improvement", text: "Finished bingos no longer appear in the board buttons while a new one is running. You can still find them under Past Bingos." }
+                ]
+            },
+            {
                 version: "v2.21.1",
                 date: "2027-01-01",
                 title: "Total Value Looted fix",
@@ -8806,13 +8815,7 @@ async function loadAnalyticsWithFilters() {
             try {
                 const config = await fetchCurrentEvent();
                 currentEventConfig = config;
-
-                if (config.enabled && config.startDate && config.endDate) {
-                    displayEventTimer(config);
-                    startEventCountdown(config);
-                } else {
-                    hideEventTimer();
-                }
+                updateEventTimer();
             } catch (error) {
                 console.error('Failed to load event config:', error);
                 currentEventConfig = null;
@@ -8821,6 +8824,30 @@ async function loadAnalyticsWithFilters() {
 
             // Recap button is gated on event-over state, which just changed
             updateFavoriteButton();
+        }
+
+        // The countdown follows the board being viewed: its dates, which may be shorter than its event's.
+        // Without a board list (single-board sites) it counts down the current event.
+        function updateEventTimer() {
+            const board = typeof BoardsUI !== 'undefined' ? BoardsUI.current() : null;
+            let timer = currentEventConfig;
+            if (board) {
+                const [start, end] = BoardsUI.currentWindow();
+                timer = {
+                    enabled: board.event.enabled && board.meta.enabled !== false,
+                    eventName: board.event.eventName,
+                    boardName: (board.event.boards || []).length > 1 ? board.meta.name : '',
+                    startDate: start,
+                    endDate: end
+                };
+            }
+
+            if (timer && timer.enabled && timer.startDate && timer.endDate) {
+                displayEventTimer(timer);
+                startEventCountdown(timer);
+            } else {
+                hideEventTimer();
+            }
         }
 
         // True once the current event's endDate has passed (or there's no event
@@ -8837,7 +8864,7 @@ async function loadAnalyticsWithFilters() {
             const nameEl = document.getElementById('eventName');
 
             const name = config.eventName || 'Unsociables Bingo';
-            nameEl.textContent = name;
+            nameEl.textContent = config.boardName ? `${name} · ${config.boardName}` : name;
             document.title = name;
             const heading = document.querySelector('h1');
             if (heading) heading.textContent = `⚔️ ${name} ⚔️`;
