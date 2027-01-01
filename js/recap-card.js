@@ -202,11 +202,13 @@ function buildRecapCardHtml(data) {
     const owned = (data.badges || []).filter(key => RECAP_BADGE_INFO[key]);
     const earned = RECAP_BADGE_ORDER.filter(key => owned.includes(key));
     const shown = earned;
-    const cols = shown.length <= 4 ? Math.max(shown.length, 1) : shown.length <= 8 ? 4 : shown.length <= 10 ? 5 : shown.length <= 12 ? 6 : 7;
+    // 5 or 6 stay on one row: two rows of large badges made the exported card too tall
+    const oneRow = shown.length === 5 || shown.length === 6;
+    const cols = shown.length <= 6 ? Math.max(shown.length, 1) : shown.length <= 8 ? 4 : shown.length <= 10 ? 5 : shown.length <= 12 ? 6 : 7;
     const badgeSize = Math.min(shown.length > 6 ? 60 : 88, Math.floor((410 - (cols - 1) * 8) / cols));
 
     const trophiesHtml = shown.length ? `
-        <div class="rc-badge-grid" style="--rc-bsize:${badgeSize}px; max-width:${cols * (badgeSize + 8)}px">
+        <div class="rc-badge-grid ${oneRow ? 'rc-row' : ''}" style="--rc-bsize:${badgeSize}px; max-width:${oneRow ? 440 : cols * (badgeSize + 8)}px">
             ${shown.map(key => {
                 const info = RECAP_BADGE_INFO[key];
                 return `<div class="rc-badge" tabindex="0">
