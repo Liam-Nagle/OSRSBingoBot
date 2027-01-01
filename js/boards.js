@@ -63,10 +63,13 @@ const BoardsUI = (() => {
 
     function pickDefaultBoard() {
         try {
-            const saved = localStorage.getItem(LS_BOARD);
-            if (saved && boards.some(b => b.meta.board_id === saved)) return saved;
+            const saved = boards.find(b => b.meta.board_id === localStorage.getItem(LS_BOARD));
+            // A remembered board that has finished (or been switched off) gives way to a live one.
+            if (saved && (!['ended', 'off'].includes(statusOf(saved)) || !boards.some(b => statusOf(b) === 'live'))) {
+                return saved.meta.board_id;
+            }
         } catch (e) { /* storage unavailable */ }
-        // First visit: the most recently started board that is running right now (falls back to the original).
+        // Otherwise the most recently started board that is running right now (falls back to the original).
         const live = boards.filter(b => statusOf(b) === 'live' && b.meta.board_id !== MAIN);
         if (live.length) {
             live.sort((a, b) => (windowOf(b)[0] || 0) - (windowOf(a)[0] || 0));

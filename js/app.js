@@ -388,7 +388,7 @@
 
             if (!force) {
                 const confirmed = confirm(
-                    "📦 Archive the current event now?\n\n" +
+                    `📦 Archive ${currentEventConfig?.eventName || 'the current event'} now?\n\n` +
                     "This freezes the scores, board, luck, KC and PBs into Past Bingos.\n" +
                     "It does NOT reset or clear the live board.\n" +
                     "(Finished events are also archived automatically within an hour of ending.)\n\n" +
@@ -407,7 +407,7 @@
                 const response = await fetch(`${API_URL}/event/archive`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ password: password, force: force })
+                    body: JSON.stringify({ password: password, force: force, event_id: currentEventConfig?.event_id })
                 });
                 const result = await response.json();
 
@@ -2703,8 +2703,7 @@
         // Fetch the active event's config so analytics can be scoped to "current bingo"
         async function loadAnalyticsEventConfig() {
             try {
-                const response = await fetch(`${API_URL}/event/config`);
-                _analyticsEventConfig = await response.json();
+                _analyticsEventConfig = await fetchCurrentEvent();
             } catch (error) {
                 console.error('Failed to load event config for analytics:', error);
                 _analyticsEventConfig = null;
@@ -2898,8 +2897,7 @@
         async function loadTimeline() {
             let eventConfig = null;
             try {
-                const configResponse = await fetch(`${API_URL}/event/config`);
-                eventConfig = await configResponse.json();
+                eventConfig = await fetchCurrentEvent();
             } catch (error) {
                 console.error('Failed to load event config for timeline:', error);
             }
@@ -7092,6 +7090,22 @@ async function loadAnalyticsWithFilters() {
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
             {
+                version: "v2.21.1",
+                date: "2027-01-01",
+                title: "Total Value Looted fix",
+                changes: [
+                    { type: "fix", text: "Total Value Looted counted some drops twice. It now matches the totals in Past Bingos, and shows the loot for the board you are viewing." }
+                ]
+            },
+            {
+                version: "v2.21.0",
+                date: "2027-01-01",
+                title: "The site follows the live bingo",
+                changes: [
+                    { type: "improvement", text: "The title, countdown, Boss KC, luck, analytics, timeline and total loot now follow whichever bingo is running, and the site opens on a live board instead of a finished one. Finished bingos, including your Year in Review, are under Past Bingos." }
+                ]
+            },
+            {
                 version: "v2.20.1",
                 date: "2027-01-01",
                 title: "Boss KC scope fix",
@@ -8781,10 +8795,16 @@ async function loadAnalyticsWithFilters() {
 
         let eventTimerInterval = null;
 
+        // The event running now (an older API only knows the main event's config).
+        async function fetchCurrentEvent() {
+            let response = await fetch(`${API_URL}/event/current`);
+            if (response.status === 404) response = await fetch(`${API_URL}/event/config`);
+            return response.json();
+        }
+
         async function loadEventConfig() {
             try {
-                const response = await fetch(`${API_URL}/event/config`);
-                const config = await response.json();
+                const config = await fetchCurrentEvent();
                 currentEventConfig = config;
 
                 if (config.enabled && config.startDate && config.endDate) {
@@ -8816,7 +8836,11 @@ async function loadAnalyticsWithFilters() {
             const widget = document.getElementById('eventTimerWidget');
             const nameEl = document.getElementById('eventName');
 
-            nameEl.textContent = config.eventName || 'Unsociables 2026 Bingo';
+            const name = config.eventName || 'Unsociables Bingo';
+            nameEl.textContent = name;
+            document.title = name;
+            const heading = document.querySelector('h1');
+            if (heading) heading.textContent = `⚔️ ${name} ⚔️`;
 
             widget.classList.add('active'); // Use class instead of inline style
         }
@@ -9062,7 +9086,9 @@ function startEventCountdown(config) {
             if (!amountEl) return;
 
             try {
-                const response = await fetch(`${API_URL}/history/total-value${currentBoardId() === 'main' ? '' : `?scope=board:${encodeURIComponent(currentBoardId())}`}`);
+                // Scoped to the board being viewed, so a finished bingo's board keeps showing its own loot.
+                const board = typeof BoardsUI !== 'undefined' ? BoardsUI.current() : null;
+                const response = await fetch(`${API_URL}/history/total-value${board ? `?scope=board:${encodeURIComponent(currentBoardId())}` : ''}`);
                 if (!response.ok) throw new Error('Failed to fetch total value');
 
                 const data = await response.json();
@@ -9141,4 +9167,5 @@ function startEventCountdown(config) {
         (async () => {
             await initBoard();
             loadEventConfig(); // Load and display event timer
+            loadTotalValueLooted(); // again now that the board being viewed is known
         })();
