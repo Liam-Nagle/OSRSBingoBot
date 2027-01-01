@@ -1254,19 +1254,19 @@ def refresh_kc_gained():
     tenant_id = tenant['tenant_id']
     collections = get_tenant_collections(tenant_id)
 
-    event_config = collections['bingo'].find_one({'_id': 'event_config'})
-    if not event_config or not event_config.get('enabled'):
+    current = current_event_config(collections)
+    if not current or not current.get('enabled'):
         return jsonify({'success': False, 'error': 'No event is currently configured', 'debug': debug_log}), 404
-
-    start_date = event_config.get('startDate')
-    configured_end = event_config.get('endDate')
-    now_iso = datetime.utcnow().isoformat() + 'Z'
-    # Don't ask WOM to compute "gained" up to a date in the future - cap the
-    # window at now for an event that's still ongoing.
-    end_date = min(configured_end, now_iso) if configured_end else now_iso
-    if not start_date:
+    if not current.get('startDate'):
         return jsonify({'success': False, 'error': 'Event has no startDate configured', 'debug': debug_log}), 400
-    debug_log.append(f"[*] Refreshing KC gained from {start_date} to {end_date}")
+
+    # The current event, plus any finished one still waiting to be archived (the archive job calls this first).
+    targets = [current]
+    for event in list_events(collections):
+        config = _event_config_for(collections, event['event_id'])
+        if (config and config.get('enabled') and config.get('startDate') and event['event_id'] != current['event_id']
+                and _event_has_ended(config) and not _find_archive(collections, config)):
+            targets.append(config)
 
     try:
         players = collections['history'].distinct('player')
@@ -1275,12 +1275,26 @@ def refresh_kc_gained():
     debug_log.append(f"[*] Found {len(players)} players: {players}")
 
     results = []
-    for player in players:
-        gained_by_boss, fetch_debug = fetch_wom_gained(player, start_date, end_date)
-        if gained_by_boss is not None:
+    for event_config in targets:
+        start_date = event_config.get('startDate')
+        configured_end = event_config.get('endDate')
+        now_iso = datetime.utcnow().isoformat() + 'Z'
+        # Don't ask WOM to compute "gained" up to a date in the future - cap the
+        # window at now for an event that's still ongoing.
+        end_date = min(configured_end, now_iso) if configured_end else now_iso
+        name = event_config.get('eventName', 'Bingo Event')
+        debug_log.append(f"[*] Refreshing KC gained for {name} from {start_date} to {end_date}")
+
+        for player in players:
+            gained_by_boss, fetch_debug = fetch_wom_gained(player, start_date, end_date)
+            if gained_by_boss is None:
+                results.append({'player': player, 'event': name, 'success': False, 'error': 'fetch failed',
+                                'debug': fetch_debug})
+                continue
             try:
+                # One entry per player per event, so a new bingo never overwrites the last one's numbers.
                 collections['gained_cache'].update_one(
-                    {'player': player},
+                    {'player': player, 'event_start': start_date},
                     {'$set': {
                         'player': player,
                         'event_start': start_date,
@@ -1290,11 +1304,9 @@ def refresh_kc_gained():
                     }},
                     upsert=True
                 )
-                results.append({'player': player, 'success': True, 'boss_count': len(gained_by_boss)})
+                results.append({'player': player, 'event': name, 'success': True, 'boss_count': len(gained_by_boss)})
             except Exception as e:
-                results.append({'player': player, 'success': False, 'error': str(e)})
-        else:
-            results.append({'player': player, 'success': False, 'error': 'fetch failed', 'debug': fetch_debug})
+                results.append({'player': player, 'event': name, 'success': False, 'error': str(e)})
 
     successful = sum(1 for r in results if r.get('success'))
     debug_log.append(f"[*] FINAL: {successful}/{len(results)} succeeded")
@@ -1443,7 +1455,7 @@ def get_player_kc(player_name):
         # (a boss missing from 'start' entirely credited a player's whole
         # lifetime KC as "gained", and a late-captured 'start' snapshot
         # could show 0 gained when real gains happened first).
-        cached = collections['gained_cache'].find_one({'player': player_name})
+        cached = _current_gained(collections).get(player_name)
         effort = {}
         if cached:
             for boss, boss_gained in cached.get('bosses', {}).items():
@@ -1831,8 +1843,9 @@ def get_kc_effort():
         # (refreshed periodically by /kc/refresh-gained) rather than diffing
         # our own 'start'/'current' KC snapshots - see fetch_wom_gained for
         # why that diff was unreliable (missing bosses, late-captured starts).
+        current_gained = _current_gained(collections)
         for player in players:
-            cached = collections['gained_cache'].find_one({'player': player})
+            cached = current_gained.get(player)
             if not cached or not cached.get('bosses'):
                 continue  # Skip if no gained data cached yet for this player
 
@@ -1849,7 +1862,7 @@ def get_kc_effort():
         if effort_results:
             first = effort_results[0]
             plugin_extra = plugin_only_kc_gained(collections, _parse_iso_utc(first.get('start_timestamp')),
-                                                 _parse_iso_utc((collections['gained_cache'].find_one({'player': first['player']}) or {}).get('event_end')))
+                                                 _parse_iso_utc((current_gained.get(first['player']) or {}).get('event_end')))
             by_player = {r['player']: r for r in effort_results}
             for player, extra in plugin_extra.items():
                 if player in by_player:
@@ -2112,6 +2125,22 @@ def get_event(collections, event_id):
         if event['event_id'] == (event_id or MAIN_ID):
             return event
     return None
+
+
+def current_event_config(collections):
+    """
+    The event the site treats as "the current bingo": of the enabled, non-draft events, the most recently started
+    one that is running now, else the most recently started one. Falls back to the main event's config (which may
+    be None or disabled) when no event has started. Includes 'event_id'.
+    """
+    now = datetime.utcnow()
+    started = []
+    for event in list_events(collections):
+        start = multiboard.parse_iso_utc(event['startDate'])
+        if event['enabled'] and not event['draft'] and start and start <= now:
+            end = multiboard.parse_iso_utc(event['endDate'])
+            started.append((not end or now <= end, start, event['event_id']))
+    return _event_config_for(collections, max(started)[2] if started else MAIN_ID)
 
 
 def list_boards(collections, event_id=None, include_tiles=False):
@@ -2416,7 +2445,7 @@ def record_drop():
 
     # Check if within event window
     if not is_within_event_window(tenant_id=tenant_id):
-        event_config = collections['bingo'].find_one({'_id': 'event_config'})
+        event_config = current_event_config(collections)
         event_name = event_config.get('eventName', 'Event') if event_config else 'Event'
         print(f"[!] Drop rejected: Outside event window ({event_name})")
         return jsonify({
@@ -2769,7 +2798,7 @@ def record_death():
 
     # Check if within event window
     if not is_within_event_window(tenant_id=tenant_id):
-        event_config = collections['bingo'].find_one({'_id': 'event_config'})
+        event_config = current_event_config(collections)
         event_name = event_config.get('eventName', 'Event') if event_config else 'Event'
         print(f"[!] Death rejected: Outside event window ({event_name})")
         return jsonify({
@@ -3147,9 +3176,11 @@ def get_history():
 @app.route('/history/total-value', methods=['GET'])
 def get_total_value_looted():
     """
-    Sum of GP value looted, for the main board's quick-glance widget.
-    Scoped to the current event (since its startDate) by default; pass
-    ?all_time=true to sum across all history instead.
+    Sum of GP value looted, for the board page's quick-glance widget.
+    Scoped to ?scope= when given (the board being viewed), else to the current
+    event (since its startDate); pass ?all_time=true to sum across all history.
+    A drop logged twice (loot + collection log) counts once, as in the recaps
+    and archives.
     """
     if not USE_MONGODB:
         return jsonify({'error': 'MongoDB not available'}), 503
@@ -3165,19 +3196,18 @@ def get_total_value_looted():
         since = None
         if request.args.get('scope'):
             match_query.update(_request_scope_query(collections))
-            all_time = True  # an explicit scope replaces the "since the main event started" default
+            _, windows = _scope_windows(collections, request.args['scope'])
+            if windows:
+                since = _iso_z(windows[0][0])
+            all_time = True  # an explicit scope replaces the "since the current event started" default
         if not all_time:
-            event_config = collections['bingo'].find_one({'_id': 'event_config'})
+            event_config = current_event_config(collections)
             if event_config and event_config.get('enabled') and event_config.get('startDate'):
                 since = event_config['startDate']
                 match_query['timestamp'] = {'$gte': datetime.fromisoformat(since.replace('Z', '+00:00'))}
 
-        result = list(collections['history'].aggregate([
-            {'$match': match_query},
-            {'$group': {'_id': None, 'total': {'$sum': '$value'}}}
-        ]))
-
-        total = result[0]['total'] if result else 0
+        drops = collections['history'].find(match_query, {'_id': 0, 'player': 1, 'item': 1, 'timestamp': 1, 'value': 1})
+        total = sum(d.get('value') or 0 for d in _dedupe_drops_for_recap(list(drops)))
         return jsonify({'total_value': total, 'since': since})
 
     except Exception as e:
@@ -3334,6 +3364,28 @@ def get_event_config():
             'eventName': event_config.get('eventName', 'Bingo Event')
         })
 
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/event/current', methods=['GET'])
+def get_current_event():
+    """The event the site shows as the current bingo (same shape as /event/config, plus event_id)."""
+    if not USE_MONGODB:
+        return jsonify({'error': 'MongoDB not available'}), 503
+    tenant = get_tenant_from_request()
+    tenant_id = tenant['tenant_id'] if tenant else DEFAULT_TENANT_ID
+    try:
+        config = current_event_config(get_tenant_collections(tenant_id))
+        if not config:
+            return jsonify({'enabled': False, 'startDate': None, 'endDate': None})
+        return jsonify({
+            'event_id': config['event_id'],
+            'enabled': config.get('enabled', False),
+            'startDate': config.get('startDate'),
+            'endDate': config.get('endDate'),
+            'eventName': config.get('eventName', 'Bingo Event')
+        })
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -4937,7 +4989,7 @@ def get_event_luck():
             return jsonify({'eventName': label, 'startDate': _iso_z(start_dt), 'endDate': _iso_z(end_dt),
                             'players': breakdown, 'spans_gaps': hull, 'unavailable': missing})
 
-        event_config = collections['bingo'].find_one({'_id': 'event_config'})
+        event_config = current_event_config(collections)
         if not event_config or not event_config.get('enabled'):
             return jsonify({'error': 'No event is currently configured'}), 404
 
@@ -4983,7 +5035,7 @@ def get_raid_luck():
 @limiter.limit("30 per minute")
 def get_event_recap(player_name):
     """
-    Live per-player event recap, scoped to the current event_config window.
+    Live per-player event recap, scoped to the current event and its primary board.
     Locked to admins only until the event's endDate has passed — players
     shouldn't see final-stats/badges (MVP, biggest drop, etc.) while the
     event is still in progress. Pass the admin password in an
@@ -4999,7 +5051,7 @@ def get_event_recap(player_name):
     collections = get_tenant_collections(tenant_id)
 
     try:
-        event_config = collections['bingo'].find_one({'_id': 'event_config'})
+        event_config = current_event_config(collections)
         if not event_config or not event_config.get('enabled'):
             return jsonify({'error': 'No event is currently configured'}), 404
 
@@ -5017,10 +5069,14 @@ def get_event_recap(player_name):
             event_name = event_config.get('eventName', 'Bingo Event')
             return jsonify({'error': f'Recaps unlock once {event_name} ends'}), 403
 
+        # The same primary board the archive uses (the event's first).
+        boards = [b for b in list_boards(collections, event_id=event_config['event_id'], include_tiles=True)
+                  if not b['meta']['draft']]
         recap = compute_event_recap(
             collections,
             event_config.get('startDate'),
-            event_config.get('endDate')
+            event_config.get('endDate'),
+            board_doc={k: v for k, v in boards[0].items() if k != 'meta'} if boards else {}
         )
 
         player_recap = recap.get(player_name)
@@ -5076,14 +5132,19 @@ def _window_query(start_date, end_date):
 def _gained_cache_docs(collections, start_date):
     """
     KC-gained cache entries that belong to the event starting at start_date. The cache holds one document per
-    player and is only rewritten for players refreshed in the current event, so anyone who wasn't (e.g. played last
-    bingo but not this one) still carries the previous event's numbers and must not be counted in this one.
+    player per event, so other events' numbers must not be counted in this one.
     """
     start_dt = _parse_iso_utc(start_date)
     for cached in collections['gained_cache'].find({}):
         if start_dt and _parse_iso_utc(cached.get('event_start')) != start_dt:
             continue
         yield cached
+
+
+def _current_gained(collections):
+    """{player: KC-gained cache entry} for the current event."""
+    start_date = (current_event_config(collections) or {}).get('startDate')
+    return {doc.get('player'): doc for doc in _gained_cache_docs(collections, start_date)}
 
 
 def _iso(value):
@@ -5327,7 +5388,8 @@ def archive_event():
     force = bool(data.get('force'))
 
     try:
-        event_config = _event_config_for(collections, data.get('event_id'))
+        event_id = data.get('event_id') or (current_event_config(collections) or {}).get('event_id')
+        event_config = _event_config_for(collections, event_id)
         if not event_config or not event_config.get('startDate'):
             return jsonify({'error': 'No event is currently configured'}), 404
 

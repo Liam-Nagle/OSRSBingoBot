@@ -5,6 +5,7 @@ connects to a real MongoDB, so nothing here can touch live data.
 import os
 import sys
 import unittest
+from datetime import datetime
 
 import mongomock
 import pymongo
@@ -680,6 +681,69 @@ class PluginOnlyKcGainedTests(ApiTestCase):
     def test_boss_with_no_snapshot_is_left_out_not_guessed(self):
         self.col['plugin_kc'].update_one({'player': 'alice'}, {'$push': {'counts': {'name': 'Tortured gorilla', 'kc': 40}}})
         self.assertNotIn('Tortured gorilla', self.effort(f'board:{self.jan}'))
+
+
+class TotalValueTests(ApiTestCase):
+    def drop_doc(self, when, value, item='Twisted bow', player='alice'):
+        self.col['history'].insert_one({'player': player, 'item': item, 'value': value, 'timestamp': when})
+
+    def total(self, query=''):
+        return self.client.get(f'/history/total-value{query}').get_json()['total_value']
+
+    def test_a_drop_logged_twice_counts_once(self):
+        self.drop_doc(datetime(2026, 3, 1, 12, 0, 0), 100)
+        self.drop_doc(datetime(2026, 3, 1, 12, 0, 30), 100)   # its collection log twin
+        self.drop_doc(datetime(2026, 3, 1, 14, 0, 0), 100)    # a real second drop
+        self.drop_doc(datetime(2026, 3, 1, 12, 0, 0), 100, player='bob')
+        self.assertEqual(self.total('?all_time=true'), 300)
+        self.assertEqual(self.total('?scope=range:2026-03-01T13:00:00Z,2026-03-02T00:00:00Z'), 100)
+
+
+class CurrentEventTests(ApiTestCase):
+    """Which event the site treats as the current bingo."""
+
+    def setUp(self):
+        super().setUp()
+        self.col['bingo'].delete_many({'_id': 'event_config'})
+        self.col['bingo'].insert_one({'_id': 'event_config', 'enabled': True, 'eventName': 'Old',
+                                      'startDate': '2020-01-01T00:00:00Z', 'endDate': '2020-12-31T00:00:00Z'})
+
+    def add_event(self, event_id, start, end, **extra):
+        self.col['bingo'].insert_one({'type': 'event', 'event_id': event_id, 'eventName': event_id, 'enabled': True,
+                                      'startDate': start, 'endDate': end, **extra})
+
+    def current(self):
+        return self.client.get('/event/current').get_json()['event_id']
+
+    def test_live_event_wins_over_a_finished_main_event(self):
+        self.add_event('new', '2021-01-01T00:00:00Z', '2099-01-01T00:00:00Z')
+        self.add_event('later', '2098-01-01T00:00:00Z', '2099-01-01T00:00:00Z')
+        self.add_event('secret', '2022-01-01T00:00:00Z', '2099-01-01T00:00:00Z', draft=True)
+        self.assertEqual(self.current(), 'new')
+
+    def test_with_nothing_live_the_latest_started_is_current(self):
+        self.assertEqual(self.current(), 'main')
+        self.add_event('newer', '2021-01-01T00:00:00Z', '2021-02-01T00:00:00Z')
+        self.assertEqual(self.current(), 'newer')
+
+    def test_kc_refresh_keeps_each_events_numbers(self):
+        old = {'player': 'alice', 'event_start': '2020-01-01T00:00:00Z', 'bosses': {'Zulrah': {'start': 1, 'end': 9, 'gained': 8}}}
+        self.col['gained_cache'].insert_one(dict(old))
+        # the finished 2020 event is already archived, so it is left alone
+        self.col['archive'].insert_one({'event_id': 'main', 'start_date': '2020-01-01T00:00:00Z',
+                                        'end_date': '2020-12-31T00:00:00Z'})
+        self.col['history'].insert_one({'player': 'alice'})
+        self.add_event('new', '2021-01-01T00:00:00Z', '2099-01-01T00:00:00Z')
+        original = bingo_api.fetch_wom_gained
+        bingo_api.fetch_wom_gained = lambda player, start, end: ({'Vorkath': {'start': 0, 'end': 3, 'gained': 3}}, [])
+        try:
+            r = self.client.post('/kc/refresh-gained', headers={'X-API-Key': API_KEY})
+        finally:
+            bingo_api.fetch_wom_gained = original
+        self.assertEqual(r.status_code, 200, r.get_json())
+        by_start = {d['event_start']: list(d['bosses']) for d in self.col['gained_cache'].find({'player': 'alice'})}
+        self.assertEqual(by_start, {'2020-01-01T00:00:00Z': ['Zulrah'], '2021-01-01T00:00:00Z': ['Vorkath']})
+        self.assertEqual(list(bingo_api._current_gained(self.col)['alice']['bosses']), ['Vorkath'])
 
 
 if __name__ == '__main__':
