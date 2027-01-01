@@ -392,6 +392,42 @@ def normalize_set_bonuses(raw_list, tile_count):
 # Line capture ("lineReset"): a completed line banks its points, then its tiles reset so it can be won again
 # ----------------------------------------------------------------------------------------------------
 
+def blank_line_bonuses(size):
+    """Line bonuses for a new board: None means "work it out from the tiles in the line"."""
+    return {'rows': [None] * size, 'cols': [None] * size, 'diags': [None, None]}
+
+
+def _line_overrides(board):
+    """
+    The admin's manual line bonuses (None = automatic). Boards saved before automatic bonuses all carry the old
+    flat defaults (50 per row/column, 100 per diagonal); those count as automatic unless the admin has since
+    saved them deliberately ('custom').
+    """
+    stored = board.get('lineBonuses') or {}
+    rows, cols, diags = (list(stored.get(kind) or []) for kind in ('rows', 'cols', 'diags'))
+    if not stored.get('custom') and all(v == 50 for v in rows + cols) and all(v == 100 for v in diags):
+        return {}
+    return {'rows': rows, 'cols': cols, 'diags': diags}
+
+
+def line_bonuses(board):
+    """
+    {'rows': [...], 'cols': [...], 'diags': [a, b]} points each line is worth: the admin's override where there
+    is one, otherwise the sum of the values of the tiles in the line (free squares score nothing).
+    """
+    tiles = board.get('tiles', [])
+    overrides = _line_overrides(board)
+    out = {'rows': [], 'cols': [], 'diags': []}
+    for kind, idx, indexes in _lines(board.get('boardSize', 5)):
+        manual = overrides.get(kind) or []
+        value = manual[idx] if idx < len(manual) else None
+        if value is None:
+            value = round(sum(tiles[i].get('value', 0) or 0 for i in indexes
+                              if i < len(tiles) and not tiles[i].get('free')), 2)
+        out[kind].append(value)
+    return out
+
+
 def complete_lines_for(board, player):
     """[(kind, index, [tile indexes])] for every line this player has fully completed right now."""
     tiles = board.get('tiles', [])
@@ -465,13 +501,12 @@ def capture_lines(board, player, when_iso, decay=()):
     if not lines:
         return None
     tiles = board['tiles']
-    bonuses = board.get('lineBonuses') or {}
+    bonuses = line_bonuses(board)
     union = sorted({i for _, _, idxs in lines for i in idxs if not tiles[i].get('free')})
     line_bonus = 0
     for kind, idx, _ in lines:
-        bonus_list = bonuses.get(kind) or []
-        if idx < len(bonus_list):
-            line_bonus += bonus_list[idx]
+        line_bonus += bonuses[kind][idx]
+    line_bonus = round(line_bonus, 2)
     tile_pts = round(sum(tile_points(tiles[i], player, decay) for i in union), 2)
     record = {
         'at': when_iso, 'lines': [{'kind': k, 'index': i} for k, i, _ in lines],
@@ -571,14 +606,14 @@ def resize_board(board, new_size):
         else:
             tiles[target] = tile
 
-    def fit(values, count, default):
+    def fit(values, count):
         values = list(values or [])
-        pad = values[-1] if values else default
+        pad = values[-1] if values else None
         return (values + [pad] * count)[:count]
 
     old_bonus = board.get('lineBonuses') or {}
-    bonuses = {'rows': fit(old_bonus.get('rows'), new_size, 50), 'cols': fit(old_bonus.get('cols'), new_size, 50),
-               'diags': list(old_bonus.get('diags') or [100, 100])}
+    bonuses = {**old_bonus, 'rows': fit(old_bonus.get('rows'), new_size), 'cols': fit(old_bonus.get('cols'), new_size),
+               'diags': list(old_bonus.get('diags') or [None, None])}
 
     sets = []
     for group in board.get('setBonuses') or []:
@@ -619,7 +654,7 @@ def _score_holders(board, holders_of_tile, points_of=None):
     """
     tiles = board.get('tiles', [])
     size = board.get('boardSize', 5)
-    bonuses = board.get('lineBonuses') or {}
+    bonuses = line_bonuses(board)
 
     holders = [holders_of_tile(t) for t in tiles]
     scores = {}
@@ -640,9 +675,7 @@ def _score_holders(board, holders_of_tile, points_of=None):
         for kind, idx, indexes in _lines(size):
             if all(has(i, key) for i in indexes):
                 entry['lines'] += 1
-                bonus_list = bonuses.get(kind) or []
-                if idx < len(bonus_list):
-                    entry['line_bonus'] += bonus_list[idx]
+                entry['line_bonus'] = round(entry['line_bonus'] + bonuses[kind][idx], 2)
         entry['set_bonus'] = 0
         entry['sets'] = []
         for group in board.get('setBonuses') or []:
