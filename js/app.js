@@ -6249,8 +6249,8 @@ async function loadAnalyticsWithFilters() {
             }
 
             try {
-                const response = await fetch(`${API_URL}/kc/effort`);
-                const effortData = await response.json();
+                // Already loaded for the chosen scope by loadKCData - asking again without it showed the wrong period.
+                const effortData = _kcEffortData || {};
 
                 console.log('Effort API Response:', effortData);
 
@@ -7091,6 +7091,14 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.20.1",
+                date: "2027-01-01",
+                title: "Boss KC scope fix",
+                changes: [
+                    { type: "fix", text: "The boss effort breakdown in Boss Kill Counts now follows the board, event or date range you choose, instead of always showing the default period." }
+                ]
+            },
             {
                 version: "v2.20.0",
                 date: "2027-01-01",
