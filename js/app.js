@@ -906,11 +906,51 @@
             console.log('✅ Board initialized, auto-refresh every 5 seconds');
         }
 
+        // A null line bonus is automatic: it is worked out from the tiles in the line.
         function createDefaultBonuses(size) {
             return {
-                rows: Array(size).fill(50),
-                cols: Array(size).fill(50),
-                diags: [100, 100]
+                rows: Array(size).fill(null),
+                cols: Array(size).fill(null),
+                diags: [null, null]
+            };
+        }
+
+        // The tile numbers in one line. kind is 'rows', 'cols' or 'diags'.
+        function lineTileIndexes(kind, i, size) {
+            return Array.from({ length: size }, (_, n) =>
+                kind === 'rows' ? i * size + n
+                    : kind === 'cols' ? n * size + i
+                    : n * size + (i === 0 ? n : size - 1 - n));
+        }
+
+        // The admin's manual line bonuses (null = automatic). The old flat 50/100 defaults count as automatic
+        // unless saved deliberately. Mirrors multiboard._line_overrides.
+        function lineBonusOverrides() {
+            const stored = bingoData.lineBonuses || {};
+            const rows = stored.rows || [], cols = stored.cols || [], diags = stored.diags || [];
+            if (!stored.custom && [...rows, ...cols].every(v => v === 50) && diags.every(v => v === 100)) {
+                return { rows: [], cols: [], diags: [] };
+            }
+            return { rows, cols, diags };
+        }
+
+        // What a line is worth from its tiles alone (free squares score nothing).
+        function autoLineBonus(kind, i) {
+            const total = lineTileIndexes(kind, i, bingoData.boardSize).reduce((sum, index) => {
+                const tile = bingoData.tiles[index];
+                return sum + (tile && !tile.free ? Number(tile.value) || 0 : 0);
+            }, 0);
+            return Math.round(total * 100) / 100;
+        }
+
+        // Points each line is worth: the override where there is one, else automatic. Mirrors multiboard.line_bonuses.
+        function effectiveLineBonuses() {
+            const overrides = lineBonusOverrides();
+            const build = (kind, count) => Array.from({ length: count }, (_, i) => overrides[kind][i] ?? autoLineBonus(kind, i));
+            return {
+                rows: build('rows', bingoData.boardSize),
+                cols: build('cols', bingoData.boardSize),
+                diags: build('diags', 2)
             };
         }
 
@@ -1374,6 +1414,7 @@
 
             closeModal();
             renderBoard();
+            updatePlayerStats();   // a tile's points also feed its line bonuses
             await saveData();
         }
 
@@ -1444,31 +1485,26 @@
                 return;
             }
             const size = bingoData.boardSize;
+            const overrides = lineBonusOverrides();
+            const field = (id, label, kind, i) => `
+                <div class="bonus-item">
+                    <label for="${id}">${label}:</label>
+                    <input type="number" id="${id}" class="line-bonus-input" min="0" step="any"
+                           value="${overrides[kind][i] ?? ''}" placeholder="Auto: ${autoLineBonus(kind, i)}">
+                </div>
+            `;
 
             let rowsHtml = '';
-            for (let i = 0; i < size; i++) {
-                rowsHtml += `
-                    <div class="bonus-item">
-                        <label>Row ${i + 1}:</label>
-                        <input type="number" id="row${i}" min="0" value="${bingoData.lineBonuses.rows[i] || 50}">
-                    </div>
-                `;
-            }
-
             let colsHtml = '';
             for (let i = 0; i < size; i++) {
-                colsHtml += `
-                    <div class="bonus-item">
-                        <label>Column ${i + 1}:</label>
-                        <input type="number" id="col${i}" min="0" value="${bingoData.lineBonuses.cols[i] || 50}">
-                    </div>
-                `;
+                rowsHtml += field(`row${i}`, `Row ${i + 1}`, 'rows', i);
+                colsHtml += field(`col${i}`, `Column ${i + 1}`, 'cols', i);
             }
 
             const modalContent = document.querySelector('#bonusModal .modal-content');
             modalContent.innerHTML = `
                 <h2>⚙️ Configure Line Bonuses</h2>
-                <p style="color: #666; margin-bottom: 20px;">Set bonus points for completing each row, column, or diagonal.</p>
+                <p style="color: #666; margin-bottom: 20px;">Each row, column and diagonal is automatically worth the total of its tiles' points. Type a number to override a line, or leave it blank to keep it automatic.</p>
 
                 <div class="bonus-config-section">
                     <h3>Rows</h3>
@@ -1487,19 +1523,14 @@
                 <div class="bonus-config-section">
                     <h3>Diagonals</h3>
                     <div class="bonus-grid">
-                        <div class="bonus-item">
-                            <label>Diagonal ↘:</label>
-                            <input type="number" id="diag0" min="0" value="${bingoData.lineBonuses.diags[0] || 100}">
-                        </div>
-                        <div class="bonus-item">
-                            <label>Diagonal ↙:</label>
-                            <input type="number" id="diag1" min="0" value="${bingoData.lineBonuses.diags[1] || 100}">
-                        </div>
+                        ${field('diag0', 'Diagonal ↘', 'diags', 0)}
+                        ${field('diag1', 'Diagonal ↙', 'diags', 1)}
                     </div>
                 </div>
 
                 <div class="modal-buttons" style="margin-top: 30px;">
                     <button class="btn-cancel" onclick="closeBonusModal()">Cancel</button>
+                    <button class="btn-cancel" onclick="resetBonusConfig()">Set all to automatic</button>
                     <button class="btn-save" onclick="saveBonusConfig()">Save</button>
                 </div>
             `;
@@ -1511,25 +1542,30 @@
             document.getElementById('bonusModal').classList.remove('active');
         }
 
+        // Blanks every box; nothing changes until Save.
+        function resetBonusConfig() {
+            document.querySelectorAll('#bonusModal .line-bonus-input').forEach(input => { input.value = ''; });
+        }
+
         function saveBonusConfig() {
             const size = bingoData.boardSize;
-
-            bingoData.lineBonuses = {
-                rows: [],
-                cols: [],
-                diags: []
+            const read = id => {
+                const value = parseFloat(document.getElementById(id).value);
+                return Number.isFinite(value) ? Math.max(0, value) : null;
             };
 
-            for (let i = 0; i < size; i++) {
-                bingoData.lineBonuses.rows.push(parseInt(document.getElementById(`row${i}`).value) || 0);
-                bingoData.lineBonuses.cols.push(parseInt(document.getElementById(`col${i}`).value) || 0);
-            }
-            bingoData.lineBonuses.diags.push(parseInt(document.getElementById('diag0').value) || 0);
-            bingoData.lineBonuses.diags.push(parseInt(document.getElementById('diag1').value) || 0);
+            // 'custom' marks these as deliberate, even if they happen to match the old 50/100 defaults.
+            bingoData.lineBonuses = {
+                rows: Array.from({ length: size }, (_, i) => read(`row${i}`)),
+                cols: Array.from({ length: size }, (_, i) => read(`col${i}`)),
+                diags: [read('diag0'), read('diag1')],
+                custom: true
+            };
 
             closeBonusModal();
             saveData();
             updatePlayerStats();
+            if (bonusOverlayVisible) showBonusOverlay();
         }
 
         function parseValueFilter(filterText) {
@@ -1705,11 +1741,7 @@
                     try {
                         bingoData = JSON.parse(event.target.result);
                         if (!bingoData.lineBonuses) {
-                            bingoData.lineBonuses = {
-                                rows: [50, 50, 50, 50, 50],
-                                cols: [50, 50, 50, 50, 50],
-                                diags: [100, 100]
-                            };
+                            bingoData.lineBonuses = createDefaultBonuses(bingoData.boardSize || 5);
                         }
                         renderBoard();
                         updatePlayerStats();
@@ -1863,16 +1895,18 @@
                     }
                 });
 
+                const bonuses = effectiveLineBonuses();
                 let totalBonus = 0;
                 lines.rows.forEach(rowIdx => {
-                    totalBonus += bingoData.lineBonuses.rows[rowIdx];
+                    totalBonus += bonuses.rows[rowIdx];
                 });
                 lines.cols.forEach(colIdx => {
-                    totalBonus += bingoData.lineBonuses.cols[colIdx];
+                    totalBonus += bonuses.cols[colIdx];
                 });
                 lines.diagonals.forEach(diagIdx => {
-                    totalBonus += bingoData.lineBonuses.diags[diagIdx];
+                    totalBonus += bonuses.diags[diagIdx];
                 });
+                totalBonus = Math.round(totalBonus * 100) / 100;
 
                 playerScores[player].lineBonus = totalBonus;
                 playerScores[player].points += totalBonus;
@@ -3272,7 +3306,7 @@
             hideBonusOverlay();
 
             const size = bingoData.boardSize || 5;
-            const bonuses = bingoData.lineBonuses;
+            const bonuses = effectiveLineBonuses();
 
             // Create main overlay container
             const overlayContainer = document.createElement('div');
@@ -7057,6 +7091,15 @@ async function loadAnalyticsWithFilters() {
 
         // Changelog data (update this manually or load from JSON file)
         const changelogData = [
+            {
+                version: "v2.20.0",
+                date: "2027-01-01",
+                title: "Automatic line bonuses",
+                changes: [
+                    { type: "feature", text: "Row, column and diagonal bonuses are now worked out automatically: each line is worth the total points of its tiles. For example, a row of five 20-point tiles gives a 100-point bonus." },
+                    { type: "improvement", text: "Admins can still set their own bonus for any line under Configure Bonuses. Leave a box blank to keep that line automatic." }
+                ]
+            },
             {
                 version: "v2.19.1",
                 date: "2027-01-01",

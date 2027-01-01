@@ -2014,12 +2014,7 @@ def load_bingo_data(tenant_id=None, board_id=None):
             if 'adminPassword' in data:
                 del data['adminPassword']
             if 'lineBonuses' not in data:
-                size = data['boardSize']
-                data['lineBonuses'] = {
-                    'rows': [50] * size,
-                    'cols': [50] * size,
-                    'diags': [100, 100]
-                }
+                data['lineBonuses'] = multiboard.blank_line_bonuses(data['boardSize'])
             return data
 
     # Return default empty board
@@ -2027,11 +2022,7 @@ def load_bingo_data(tenant_id=None, board_id=None):
         'boardSize': 5,
         'tiles': [{'items': [], 'value': 10, 'completedBy': [], 'completedAt': {}, 'displayTitle': ''} for _ in range(25)],
         'completions': {},
-        'lineBonuses': {
-            'rows': [50, 50, 50, 50, 50],
-            'cols': [50, 50, 50, 50, 50],
-            'diags': [100, 100]
-        }
+        'lineBonuses': multiboard.blank_line_bonuses(5)
     }
 
 
@@ -3567,7 +3558,7 @@ def _blank_board(size):
         'tiles': [{'items': [], 'value': 10, 'completedBy': [], 'completedAt': {}, 'displayTitle': ''}
                   for _ in range(size * size)],
         'completions': {},
-        'lineBonuses': {'rows': [50] * size, 'cols': [50] * size, 'diags': [100, 100]},
+        'lineBonuses': multiboard.blank_line_bonuses(size),
     }
 
 
@@ -5153,6 +5144,9 @@ def build_archive_snapshot(collections, event_config):
     # board - primary included - is also frozen under `boards`, with a weighted `combined_leaderboard` on top.
     event_id = event_config.get('event_id') or MAIN_ID
     event_boards = list_boards(collections, event_id=event_id, include_tiles=True)
+    # Freeze automatic line bonuses as the numbers they were worth, so the archive shows and keeps them.
+    for b in event_boards:
+        b['lineBonuses'] = {**multiboard.line_bonuses(b), 'custom': True}
     if event_boards:
         primary = event_boards[0]
         board = {k: v for k, v in primary.items() if k != 'meta'}

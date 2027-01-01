@@ -65,7 +65,7 @@ class ModifierLogicTests(unittest.TestCase):
         self.assertEqual(multiboard.tile_points(t, 'b', [0.5]), 10)             # not completed by b: plain value
 
     def test_board_scores_use_multipliers_individual_and_team(self):
-        board = {'boardSize': 2, 'lineBonuses': {}, 'tiles': [
+        board = {'boardSize': 2, 'lineBonuses': {'rows': [0, 0], 'cols': [0, 0], 'diags': [0, 0]}, 'tiles': [
             {'items': ['a'], 'value': 10, 'completedBy': ['p1', 'p2'], 'completedMult': {'p1': 2}},
             {'items': ['b'], 'value': 10, 'completedBy': ['p2']}, {'items': []}, {'items': []}]}
         scores = multiboard.board_scores(board)

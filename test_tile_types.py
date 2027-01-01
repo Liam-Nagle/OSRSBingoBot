@@ -416,8 +416,8 @@ class BoardSizeTests(ApiTestCase):
                 alice = next(r for r in rows if r['name'] == 'alice')
                 self.assertEqual(alice['tiles'], size)
                 self.assertEqual(alice['lines'], 1)
-                self.assertEqual(alice['line_bonus'], 50)
-                self.assertEqual(alice['points'], size * 10 + 50)
+                self.assertEqual(alice['line_bonus'], size * 10)        # automatic: the row's tile values
+                self.assertEqual(alice['points'], size * 10 * 2)
 
     def test_line_capture_and_recap_on_a_3x3(self):
         board_id = self.make(3, lineReset=True)
@@ -428,7 +428,7 @@ class BoardSizeTests(ApiTestCase):
         doc = self.col['bingo'].find_one({'type': 'board', 'board_id': board_id})
         recap = bingo_api.compute_event_recap(self.col, '2026-01-01T00:00:00Z', '2099-12-31T23:59:59Z', doc)
         self.assertEqual(recap['alice']['tiles_completed'], 3)
-        self.assertEqual(recap['alice']['line_bonus'], 50)
+        self.assertEqual(recap['alice']['line_bonus'], 30)
 
 
 class PluginBoardTests(ApiTestCase):

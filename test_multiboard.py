@@ -10,7 +10,7 @@ def make_board(size=3, done=None, value=10, bonuses=None):
     return {
         'boardSize': size,
         'tiles': [{'items': ['x'], 'value': value, 'completedBy': list(done.get(i, []))} for i in range(size * size)],
-        'lineBonuses': bonuses or {'rows': [50] * size, 'cols': [20] * size, 'diags': [100, 100]},
+        'lineBonuses': bonuses or {'rows': [50] * size, 'cols': [20] * size, 'diags': [100, 100], 'custom': True},
     }
 
 
@@ -32,6 +32,29 @@ class BoardScoreTests(unittest.TestCase):
     def test_anti_diagonal(self):
         board = make_board(done={2: ['a'], 4: ['a'], 6: ['a']})
         self.assertEqual(mb.board_scores(board)['a']['line_bonus'], 100)
+
+
+class AutoLineBonusTests(unittest.TestCase):
+    def test_blank_lines_are_the_sum_of_their_tiles(self):
+        board = make_board(value=20, bonuses=mb.blank_line_bonuses(3))
+        board['tiles'][4]['value'] = 50
+        self.assertEqual(mb.line_bonuses(board), {'rows': [60, 90, 60], 'cols': [60, 90, 60], 'diags': [90, 90]})
+
+    def test_override_applies_to_its_line_only(self):
+        board = make_board(bonuses={'rows': [500, None, 0], 'cols': [None] * 3, 'diags': [None, 7]})
+        self.assertEqual(mb.line_bonuses(board), {'rows': [500, 30, 0], 'cols': [30] * 3, 'diags': [30, 7]})
+
+    def test_old_flat_defaults_are_automatic_unless_saved_deliberately(self):
+        old = {'rows': [50] * 3, 'cols': [50] * 3, 'diags': [100, 100]}
+        self.assertEqual(mb.line_bonuses(make_board(bonuses=dict(old)))['rows'], [30] * 3)
+        self.assertEqual(mb.line_bonuses(make_board(bonuses={**old, 'custom': True}))['rows'], [50] * 3)
+        edited = {**old, 'rows': [75, 50, 50]}
+        self.assertEqual(mb.line_bonuses(make_board(bonuses=edited))['rows'], [75, 50, 50])
+
+    def test_free_square_adds_nothing_to_its_lines(self):
+        board = make_board(bonuses=mb.blank_line_bonuses(3))
+        board['tiles'][4]['free'] = True
+        self.assertEqual(mb.line_bonuses(board)['diags'], [20, 20])
 
 
 class TeamTests(unittest.TestCase):

@@ -30,7 +30,7 @@ def tile(item, value=10, completed_by=None):
 def small_board(items, size=2):
     tiles = [tile(i) for i in items] + [tile(None) for _ in range(size * size - len(items))]
     return {'boardSize': size, 'tiles': tiles, 'completions': {},
-            'lineBonuses': {'rows': [50] * size, 'cols': [50] * size, 'diags': [100, 100]}}
+            'lineBonuses': {'rows': [50] * size, 'cols': [50] * size, 'diags': [100, 100], 'custom': True}}
 
 
 class ApiTestCase(unittest.TestCase):
